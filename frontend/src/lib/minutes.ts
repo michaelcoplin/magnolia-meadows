@@ -1,0 +1,83 @@
+// Shapes of the meeting minutes data. They mirror backend/function/minutes.py (snake_case).
+
+export type Lot = { address: string; members: string; votes: number; paid: boolean }
+export type BoardRow = { office: string; name: string }
+export type SignatureKind = '' | 'typed' | 'drawn'
+// Stroke points are normalized to 0..1 across the signature box (x across, y down).
+export type Stroke = [number, number][]
+export type Signature = {
+  kind: SignatureKind
+  typed: string
+  strokes: Stroke[]
+  date: string
+  signed_by: string
+  signed_at: string
+}
+export type SignerKey = 'secretary' | 'president'
+export type EmailRecord = { at: string; by: string; to: string[] }
+
+export type Meeting = {
+  id?: string
+  meeting_date: string
+  meeting_time: string
+  location: string
+  lots: Lot[]
+  amount_current: string
+  amount_next: string
+  landscaping_text: string
+  insurance_text: string
+  board_unchanged: boolean
+  board: BoardRow[]
+  covenants_text: string
+  other_business: string
+  adjourn_time: string
+  signatures: Record<SignerKey, Signature>
+  emails?: EmailRecord[]
+}
+
+export type MeetingSummary = {
+  id: string
+  meeting_date: string
+  year: number
+  location: string
+  quorum: string
+  signed: boolean
+  signed_count: number
+  last_emailed: string
+  updated_at: string
+}
+
+export type Member = { email: string; name: string }
+
+export const SIGNERS: { key: SignerKey; role: string; fallback: string }[] = [
+  { key: 'secretary', role: 'Secretary', fallback: 'Michael Coplin' },
+  { key: 'president', role: 'President', fallback: 'Charles Varon' },
+]
+
+// The person named for an office on the board list (or the usual officer when no one holds it).
+export function signerName(meeting: Meeting, role: string, fallback: string): string {
+  return meeting.board.find((b) => b.office.trim().toLowerCase() === role.toLowerCase())?.name || fallback
+}
+
+export function longDate(iso: string): string {
+  const [y, m, d] = iso.split('-').map(Number)
+  if (!y || !m || !d) return iso
+  return new Date(y, m - 1, d).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
+}
+
+export function longDateTime(iso: string): string {
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime())
+    ? iso
+    : d.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })
+}
+
+export function quorumText(lots: Lot[]): string {
+  const present = lots.filter((l) => l.members.trim()).length
+  const pct = lots.length ? Math.round((100 * present) / lots.length) : 0
+  return `${present} of ${lots.length} lots present (${pct}%)`
+}
+
+export function emptySignature(): Signature {
+  return { kind: '', typed: '', strokes: [], date: '', signed_by: '', signed_at: '' }
+}
