@@ -3,14 +3,21 @@ import { deleteMeeting, emailMinutes, getMeeting, newMeeting, previewPdf, saveMe
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { EmailDialog } from '../components/EmailDialog'
 import { IconBack } from '../components/Icons'
+import { BoardRow } from '../components/BoardRow'
+import { RollCallRow } from '../components/RollCallRow'
 import { SignaturePad } from '../components/SignaturePad'
-import { openLink } from '../lib/openLink'
+import { usePdfDialog } from '../components/usePdfDialog'
 import {
+  BOARD_OFFICES,
+  fullAddress,
   longDateTime,
+  memberLabel,
+  PROPERTIES,
+  propertyOf,
   quorumText,
   SIGNERS,
   signerName,
-  type BoardRow,
+  type BoardRow as BoardRowData,
   type Lot,
   type Meeting,
   type Member,
@@ -19,6 +26,7 @@ import {
 } from '../lib/minutes'
 
 const todayLocal = () => new Date().toLocaleDateString('en-CA')
+const signedBoth = (m: Meeting) => SIGNERS.every((s) => m.signatures[s.key].kind !== '')
 
 export function MinutesEditor({
   meetingId,
@@ -36,6 +44,7 @@ export function MinutesEditor({
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const [dialog, setDialog] = useState<'leave' | 'delete' | 'email' | null>(null)
+  const pdf = usePdfDialog()
 
   useEffect(() => {
     let live = true
@@ -65,11 +74,11 @@ export function MinutesEditor({
 
   const dirty = JSON.stringify(form) !== saved
   const year = Number(form.meeting_date.slice(0, 4)) || ''
-  const signed = SIGNERS.every((s) => form.signatures[s.key].kind !== '')
+  const signed = signedBoth(form)
 
   const set = <K extends keyof Meeting>(key: K, value: Meeting[K]) => setForm({ ...form, [key]: value })
   const setLot = (i: number, patch: Partial<Lot>) => set('lots', form.lots.map((l, n) => (n === i ? { ...l, ...patch } : l)))
-  const setBoard = (i: number, patch: Partial<BoardRow>) => set('board', form.board.map((b, n) => (n === i ? { ...b, ...patch } : b)))
+  const setBoard = (i: number, patch: Partial<BoardRowData>) => set('board', form.board.map((b, n) => (n === i ? { ...b, ...patch } : b)))
   const setSignature = (key: SignerKey, sig: Signature) => set('signatures', { ...form.signatures, [key]: sig })
 
   async function save(): Promise<Meeting | null> {
@@ -81,6 +90,8 @@ export function MinutesEditor({
       const res = await saveMeeting(form)
       setForm(res.meeting)
       setSaved(JSON.stringify(res.meeting))
+      if (res.filing_failed) setError('Saved, but the signed PDF could not be filed in Documents. Save again to retry.')
+      else if (signedBoth(res.meeting)) setMessage('Saved. The signed PDF is filed in Documents under Meeting Minutes.')
       return res.meeting
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save. Try again.')
@@ -91,27 +102,23 @@ export function MinutesEditor({
   }
 
   async function onSave() {
-    if (await save()) setMessage('Saved.')
+    if (await save()) setMessage((prev) => prev || 'Saved.')
   }
 
   async function onPdf() {
-    // Open the tab inside the tap (browsers block it after an await), then save and fill it in.
     setError('')
     setMessage('')
-    try {
-      await openLink(async () => {
-        const meeting = dirty || !form?.id ? await save() : form
-        if (!meeting?.id) throw new Error('Fix the problems above, then try again.')
-        setBusy(true)
-        try {
-          return (await previewPdf(meeting.id)).url
-        } finally {
-          setBusy(false)
-        }
-      })
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not make the PDF.')
-    }
+    await pdf.run('Making your PDF', async () => {
+      // Unsaved changes are saved first so the PDF shows what is on screen.
+      const meeting = dirty || !form?.id ? await save() : form
+      if (!meeting?.id) throw new Error('The minutes could not be saved, so no PDF was made. Fix the problem shown on the form, then try again.')
+      setBusy(true)
+      try {
+        return (await previewPdf(meeting.id)).url
+      } finally {
+        setBusy(false)
+      }
+    })
   }
 
   async function onSend(recipients: string[], note: string) {
@@ -172,26 +179,29 @@ export function MinutesEditor({
 
       <fieldset className="plain">
         <legend>Roll call</legend>
-        <p className="hint">One row per property. Leave "Members present" empty for a property that was not represented. {quorumText(form.lots)}.</p>
+        <p className="hint">One row per property. Tick the members who were present, or leave all unticked for a property that was not represented. {quorumText(form.lots)}.</p>
         {form.lots.map((lot, i) => (
-          <div key={i} className="sub-card">
-            <label>Property address<input value={lot.address} maxLength={120} onChange={(e) => setLot(i, { address: e.target.value })} /></label>
-            <label>Members present<input value={lot.members} maxLength={200} onChange={(e) => setLot(i, { members: e.target.value })} /></label>
-            <div className="grid2">
-              <label>Votes<input type="number" min={0} max={10} value={lot.votes} onChange={(e) => setLot(i, { votes: Number(e.target.value) })} /></label>
-              <label className="check">
-                <input type="checkbox" checked={lot.paid} onChange={(e) => setLot(i, { paid: e.target.checked })} />
-                Assessment paid
-              </label>
-            </div>
-            {form.lots.length > 1 && (
-              <button type="button" className="danger" onClick={() => set('lots', form.lots.filter((_, n) => n !== i))}>Remove this property</button>
-            )}
-          </div>
+          <RollCallRow
+            key={i}
+            lot={lot}
+            members={members}
+            takenProperties={form.lots.filter((_, n) => n !== i).map((l) => propertyOf(l.address))}
+            canRemove={form.lots.length > 1}
+            onChange={(patch) => setLot(i, patch)}
+            onRemove={() => set('lots', form.lots.filter((_, n) => n !== i))}
+          />
         ))}
-        <button type="button" onClick={() => set('lots', [...form.lots, { address: '', members: '', votes: 1, paid: true }])}>Add a property</button>
+        <button
+          type="button"
+          disabled={form.lots.length >= PROPERTIES.length}
+          onClick={() => {
+            const free = PROPERTIES.find((p) => !form.lots.some((l) => propertyOf(l.address) === p))
+            set('lots', [...form.lots, { address: free ? fullAddress(free) : '', members: '', votes: 1, paid: true }])
+          }}
+        >
+          Add a property
+        </button>
       </fieldset>
-
       <fieldset className="plain">
         <legend>Assessments</legend>
         <div className="grid2">
@@ -218,19 +228,28 @@ export function MinutesEditor({
           The board continues in its existing offices without change
         </label>
         {form.board.map((b, i) => (
-          <div key={i} className="sub-card">
-            <div className="grid2">
-              <label>Office<input value={b.office} maxLength={60} onChange={(e) => setBoard(i, { office: e.target.value })} /></label>
-              <label>Name<input value={b.name} maxLength={100} onChange={(e) => setBoard(i, { name: e.target.value })} /></label>
-            </div>
-            {form.board.length > 1 && (
-              <button type="button" className="danger" onClick={() => set('board', form.board.filter((_, n) => n !== i))}>Remove this row</button>
-            )}
-          </div>
+          <BoardRow
+            key={i}
+            row={b}
+            members={members}
+            takenOffices={form.board.filter((_, n) => n !== i).map((r) => r.office)}
+            canRemove={form.board.length > 1}
+            onChange={(patch) => setBoard(i, patch)}
+            onRemove={() => set('board', form.board.filter((_, n) => n !== i))}
+          />
         ))}
-        <button type="button" onClick={() => set('board', [...form.board, { office: '', name: '' }])}>Add an office</button>
+        <button
+          type="button"
+          disabled={form.board.length >= BOARD_OFFICES.length}
+          onClick={() => {
+            const office = BOARD_OFFICES.find((o) => !form.board.some((r) => r.office === o)) ?? ''
+            const holder = members.find((m) => m.role === office)
+            set('board', [...form.board, { office, name: holder ? memberLabel(holder) : '' }])
+          }}
+        >
+          Add an office
+        </button>
       </fieldset>
-
       <fieldset className="plain">
         <legend>Covenants and restrictions</legend>
         <label>Wording in the minutes<textarea rows={4} value={form.covenants_text} onChange={(e) => set('covenants_text', e.target.value)} /></label>
@@ -253,7 +272,8 @@ export function MinutesEditor({
 
       <fieldset className="plain">
         <legend>Signatures</legend>
-        <p className="hint">Sign here to put the signature on the PDF, or leave a signature empty to sign a printed copy by hand.</p>
+        <p className="hint">Sign here to put the signature on the PDF, or leave a signature empty to sign a printed copy by hand. When both signatures are saved, the signed PDF is filed in Documents under Meeting Minutes.{' '}
+          {signed ? (form.filed_key ? 'It has been filed.' : 'Both are signed. Save to file it.') : 'It is filed once both officers have signed and the minutes are saved.'}</p>
         {SIGNERS.map((s) => (
           <SignaturePad
             key={s.key}
@@ -277,6 +297,7 @@ export function MinutesEditor({
         {form.id && <button className="danger" disabled={busy} onClick={() => setDialog('delete')}>Delete</button>}
       </div>
 
+      {pdf.dialog}
       {dialog === 'leave' && (
         <ConfirmDialog
           title="Leave without saving?"

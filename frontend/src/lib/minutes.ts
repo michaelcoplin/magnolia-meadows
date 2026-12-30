@@ -33,6 +33,9 @@ export type Meeting = {
   adjourn_time: string
   signatures: Record<SignerKey, Signature>
   emails?: EmailRecord[]
+  // Set by the server once the fully signed PDF has been filed in Documents.
+  filed_key?: string
+  filed_at?: string
 }
 
 export type MeetingSummary = {
@@ -47,7 +50,11 @@ export type MeetingSummary = {
   updated_at: string
 }
 
-export type Member = { email: string; name: string }
+export type Member = { email: string; name: string; property?: string; role?: string }
+
+export const PROPERTIES = ['817', '821', '825'] as const
+// An ordinary member, or one of the three board offices (one holder each).
+export const ROLES = ['HOA Member', 'President', 'Treasurer', 'Secretary'] as const
 
 export const SIGNERS: { key: SignerKey; role: string; fallback: string }[] = [
   { key: 'secretary', role: 'Secretary', fallback: 'Michael Coplin' },
@@ -81,3 +88,21 @@ export function quorumText(lots: Lot[]): string {
 export function emptySignature(): Signature {
   return { kind: '', typed: '', strokes: [], date: '', signed_by: '', signed_at: '' }
 }
+
+// The Association's three properties, as written in the minutes ("817 Austin Dr., Smyrna, GA 30082").
+export const fullAddress = (property: string) => `${property} Austin Dr., Smyrna, GA 30082`
+
+// "817 Austin Dr., Smyrna, GA 30082" -> "817" (empty when the address is not one of ours).
+export function propertyOf(address: string): string {
+  const m = /^(\d+)\b/.exec(address.trim())
+  return m && (PROPERTIES as readonly string[]).includes(m[1]) ? m[1] : ''
+}
+
+// Members present are stored as one comma separated string, as printed in the minutes.
+export const splitNames = (names: string): string[] => names.split(',').map((n) => n.trim()).filter(Boolean)
+export const joinNames = (names: string[]): string => names.join(', ')
+
+// The three board offices, in the order they are printed in the minutes.
+export const BOARD_OFFICES = ['President', 'Secretary', 'Treasurer'] as const
+
+export const memberLabel = (m: Member): string => m.name || m.email

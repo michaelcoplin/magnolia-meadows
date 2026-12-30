@@ -34,23 +34,25 @@ class FakeCognito:
         self.users = {}
         self.calls = []
 
-    def add(self, email, name, status="CONFIRMED"):
+    def add(self, email, name, status="CONFIRMED", address="", profile=""):
         self.users[email] = {"Username": email, "UserStatus": status, "Enabled": True,
                              "UserCreateDate": datetime(2026, 12, 1, tzinfo=timezone.utc),
-                             "Attributes": [{"Name": "email", "Value": email}, {"Name": "name", "Value": name}]}
+                             "Attributes": [{"Name": "email", "Value": email}, {"Name": "name", "Value": name},
+                                        {"Name": "address", "Value": address},
+                                        {"Name": "profile", "Value": profile}]}
 
     def list_users(self, **_):
         return {"Users": list(self.users.values())}
 
     def admin_create_user(self, **kw):
         attrs = {a["Name"]: a["Value"] for a in kw["UserAttributes"]}
-        self.add(attrs["email"], attrs["name"], "FORCE_CHANGE_PASSWORD")
+        self.add(attrs["email"], attrs["name"], "FORCE_CHANGE_PASSWORD", attrs.get("address", ""), attrs.get("profile", ""))
         self.calls.append(("create", kw))
 
     def admin_update_user_attributes(self, **kw):
         attrs = {a["Name"]: a["Value"] for a in kw["UserAttributes"]}
         old = self.users.pop(kw["Username"])
-        self.add(attrs["email"], attrs["name"], old["UserStatus"])
+        self.add(attrs["email"], attrs["name"], old["UserStatus"], attrs.get("address", ""), attrs.get("profile", ""))
         self.calls.append(("update", kw))
 
     def admin_delete_user(self, **kw):
@@ -96,8 +98,8 @@ def fakes(monkeypatch):
     monkeypatch.setenv("HOA_FROM_EMAIL", "no-reply@example.com")
     monkeypatch.setenv("SITE_URL", "https://test.ledgeracuity.com/hoa/")
     monkeypatch.setenv("DOCS_BUCKET", "docs")
-    c.add("michael@example.com", "Michael Coplin")
-    c.add("sue@example.com", "Sue Varon")
+    c.add("michael@example.com", "Michael Coplin", address="825 Austin Dr", profile="Secretary")
+    c.add("sue@example.com", "Sue Varon", address="817 Austin Dr", profile="HOA Member")
     return type("F", (), {"table": t, "cognito": c, "ses": s, "s3": s3})
 
 
@@ -205,18 +207,18 @@ def test_members_add_edit_remove_reset(fakes):
     status, data, _ = call("GET", path="/api/users")
     assert status == 200 and [u["name"] for u in data["users"]] == ["Michael Coplin", "Sue Varon"]
 
-    status, data, _ = call("POST", {"action": "create", "email": "new@example.com", "name": "New Member"}, path="/api/users")
+    status, data, _ = call("POST", {"action": "create", "email": "new@example.com", "name": "New Member", "role": "HOA Member", "property": "821"}, path="/api/users")
     assert status == 200 and any(u["email"] == "new@example.com" for u in data["users"])
-    assert call("POST", {"action": "create", "email": "NEW@example.com", "name": "Dup"}, path="/api/users")[0] == 400
-    assert call("POST", {"action": "create", "email": "x@example.com", "name": ""}, path="/api/users")[0] == 400
-    assert call("POST", {"action": "create", "email": "bad", "name": "X"}, path="/api/users")[0] == 400
+    assert call("POST", {"action": "create", "email": "NEW@example.com", "name": "Dup", "role": "HOA Member", "property": "821"}, path="/api/users")[0] == 400
+    assert call("POST", {"action": "create", "email": "x@example.com", "name": "", "role": "HOA Member", "property": "821"}, path="/api/users")[0] == 400
+    assert call("POST", {"action": "create", "email": "bad", "name": "X", "role": "HOA Member", "property": "821"}, path="/api/users")[0] == 400
 
     status, data, _ = call("POST", {"action": "update", "email": "new@example.com", "new_email": "renamed@example.com",
-                                    "name": "Renamed"}, path="/api/users")
+                                    "name": "Renamed", "role": "HOA Member", "property": "825"}, path="/api/users")
     assert status == 200 and {"email": "renamed@example.com", "name": "Renamed"}.items() <= next(
         u for u in data["users"] if u["email"] == "renamed@example.com").items()
     assert call("POST", {"action": "update", "email": "renamed@example.com", "new_email": "sue@example.com",
-                         "name": "X"}, path="/api/users")[0] == 400
+                         "name": "X", "property": "817"}, path="/api/users")[0] == 400
 
     status, data, _ = call("POST", {"action": "reset_password", "email": "sue@example.com"}, path="/api/users")
     assert status == 200 and data["message"] == "sent"
@@ -234,3 +236,75 @@ def test_members_add_edit_remove_reset(fakes):
 def test_last_member_cannot_be_removed(fakes):
     del fakes.cognito.users["sue@example.com"]
     assert call("POST", {"action": "delete", "email": "michael@example.com"}, path="/api/users", email="other@example.com")[0] == 400
+
+SIGNED_KEY = "documents/Meeting Minutes/2026 Annual Meeting Minutes (signed).pdf"
+
+
+def _sign(m, who=("secretary", "president")):
+    sigs = {k: {"kind": "typed", "typed": "A Person", "date": "2026-12-06"} for k in who}
+    return {**m, "signatures": {"secretary": m["signatures"]["secretary"], "president": m["signatures"]["president"], **sigs}}
+
+
+def test_fully_signed_minutes_are_filed_in_documents(fakes):
+    m = new_saved(meeting_date="2026-12-05")
+    assert SIGNED_KEY not in fakes.s3.objects
+    one = call("POST", {"action": "save_meeting", "id": m["id"], "meeting": _sign(m, ("secretary",))})[1]
+    assert one["filing_failed"] is False and SIGNED_KEY not in fakes.s3.objects and one["meeting"]["filed_key"] == ""
+    status, data, _ = call("POST", {"action": "save_meeting", "id": m["id"], "meeting": _sign(m)})
+    assert status == 200 and data["filing_failed"] is False
+    assert fakes.s3.objects[SIGNED_KEY].startswith(b"%PDF")
+    assert data["meeting"]["filed_key"] == SIGNED_KEY and data["meeting"]["filed_at"]
+    stored = call("POST", {"action": "get_meeting", "id": m["id"]})[1]["meeting"]
+    assert stored["filed_key"] == SIGNED_KEY
+    listed = call("POST", {"action": "documents"})
+    assert listed[0] == 200
+    # an edit while still signed refreshes the filed copy
+    fakes.s3.objects[SIGNED_KEY] = b"old"
+    call("POST", {"action": "save_meeting", "id": m["id"], "meeting": {**_sign(m), "location": "Clubhouse"}})
+    assert fakes.s3.objects[SIGNED_KEY].startswith(b"%PDF")
+
+
+def test_filing_problem_does_not_lose_the_save(fakes, monkeypatch):
+    m = new_saved(meeting_date="2026-12-05")
+    monkeypatch.setattr(documents, "file_signed_minutes", lambda *a: (_ for _ in ()).throw(RuntimeError("boom")))
+    status, data, _ = call("POST", {"action": "save_meeting", "id": m["id"], "meeting": _sign(m)})
+    assert status == 200 and data["filing_failed"] is True
+    assert call("POST", {"action": "get_meeting", "id": m["id"]})[1]["meeting"]["signatures"]["president"]["kind"] == "typed"
+
+def test_members_have_a_property_that_must_be_one_of_the_three(fakes):
+    users_list = call("GET", path="/api/users")[1]["users"]
+    assert {u["name"]: u["property"] for u in users_list} == {"Michael Coplin": "825", "Sue Varon": "817"}
+    assert {m["name"]: m["property"] for m in call("GET")[1]["members"]} == {"Michael Coplin": "825", "Sue Varon": "817"}
+    for bad in ("", "999", None, "817 Austin Dr, extra", "82"):
+        assert call("POST", {"action": "create", "email": "p@example.com", "name": "P", "role": "HOA Member", "property": bad}, path="/api/users")[0] == 400
+        assert call("POST", {"action": "update", "email": "sue@example.com", "new_email": "sue@example.com", "name": "Sue Varon", "role": "HOA Member", "property": bad}, path="/api/users")[0] == 400
+    status, data, _ = call("POST", {"action": "create", "email": "p@example.com", "name": "P", "role": "HOA Member", "property": "821"}, path="/api/users")
+    assert status == 200 and next(u for u in data["users"] if u["email"] == "p@example.com")["property"] == "821"
+    assert {"Name": "address", "Value": "821 Austin Dr"} in fakes.cognito.users["p@example.com"]["Attributes"]
+    status, data, _ = call("POST", {"action": "update", "email": "sue@example.com", "new_email": "sue@example.com", "name": "Sue Varon", "role": "HOA Member", "property": "825"}, path="/api/users")
+    assert next(u for u in data["users"] if u["email"] == "sue@example.com")["property"] == "825"
+
+def test_members_have_a_role_and_each_office_has_one_holder(fakes):
+    listed = {u["name"]: u["role"] for u in call("GET", path="/api/users")[1]["users"]}
+    assert listed == {"Michael Coplin": "Secretary", "Sue Varon": "HOA Member"}
+    assert {m["name"]: m["role"] for m in call("GET")[1]["members"]} == listed
+    base = {"action": "create", "email": "r@example.com", "name": "R", "property": "821"}
+    for bad in ("", None, "Chair", "president", "Treasurer, Secretary"):
+        assert call("POST", {**base, "role": bad}, path="/api/users")[0] == 400
+    # an office already held by someone else is refused, with a reason
+    status, data, _ = call("POST", {**base, "role": "Secretary"}, path="/api/users")
+    assert status == 400 and "Michael Coplin is already the Secretary" in data["error"]
+    assert "r@example.com" not in fakes.cognito.users
+    # a free office is fine, and several ordinary members are fine
+    assert call("POST", {**base, "role": "Treasurer"}, path="/api/users")[0] == 200
+    assert call("POST", {**base, "email": "s@example.com", "role": "HOA Member"}, path="/api/users")[0] == 200
+    assert call("POST", {**base, "email": "t@example.com", "role": "HOA Member"}, path="/api/users")[0] == 200
+    # keeping your own office when editing is fine; taking another's is not
+    edit = {"action": "update", "email": "michael@example.com", "new_email": "michael@example.com", "name": "Michael Coplin", "property": "825"}
+    assert call("POST", {**edit, "role": "Secretary"}, path="/api/users")[0] == 200
+    status, data, _ = call("POST", {**edit, "role": "Treasurer"}, path="/api/users")
+    assert status == 400 and "R is already the Treasurer" in data["error"]
+    assert call("POST", {**edit, "role": "HOA Member"}, path="/api/users")[0] == 200
+    after = call("GET", path="/api/users")[1]["users"]
+    assert next(u for u in after if u["email"] == "michael@example.com")["role"] == "HOA Member"
+    assert {"Name": "profile", "Value": "HOA Member"} in fakes.cognito.users["michael@example.com"]["Attributes"]

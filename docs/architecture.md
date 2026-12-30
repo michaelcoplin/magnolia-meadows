@@ -47,7 +47,7 @@ to match the installed CDK CLI (a newer library needs a newer CLI).
 ## Documents bucket
 
 Objects under `documents/<Group>/<Title>.pdf` appear on the Documents page, grouped by the
-first folder. Generated minutes are saved to `minutes/<meeting id>.pdf`. Both prefixes are
+first folder. The posted documents are listed in scripts/upload_documents.ps1 (the 2026 property tax bill is docs/2026 HOA Property Tax Bill.png, converted to a PDF for the site). Generated minutes are saved to `minutes/<meeting id>.pdf`. Both prefixes are
 the only keys the API will sign.
 
 ## Notes
@@ -58,4 +58,10 @@ the only keys the API will sign.
   presigned links fail with a region error.
 - Cognito's invitation email uses Cognito's default sender (low daily limit). Reset password
   and the minutes go through SES.
+- SES: the minutes email is a raw message with an attachment, so the Lambda needs ses:SendRawEmail as well as ses:SendEmail (both pinned to the From address). Without it the send fails with AccessDenied.
 - API Gateway account-wide logging role is not touched (other projects own it).
+
+## Association facts from the documents
+
+- Property tax: the Association owns one parcel, **17038400830** (Austin Dr SE, 0.48 acres, Smyrna tax district 6, fair market value $100, assessed $40, no homestead exemption). The 2026 Cobb County bill is **$1.09** (school $0.75, county general $0.34), due **10/15/2026**, with late fees after that date. The bill is addressed to Magnolia Meadows Home Owners Association LLC at 821 Austin Dr, Smyrna GA 30082. The online copy (printed 12/29/2026) shows $0.00 paid and $0.00 outstanding, so confirm payment status with the Cobb County Tax Commissioner (www.cobbtax.gov, 866-535-2622) before relying on it.
+- State registration: Georgia SoS control no. 23195047, annual registration for 2025 to 2027 filed 1/15/2025 (receipt $155.00); principal office 825 Austin Dr, registered agent Perrie & Associates, LLC.

@@ -27,7 +27,7 @@ async function call<T>(path: string, method: 'GET' | 'POST', body?: unknown): Pr
   return data as T
 }
 
-export type AppUser = { email: string; name: string; status: string; enabled: boolean; created: string }
+export type AppUser = { email: string; name: string; property: string; role: string; status: string; enabled: boolean; created: string }
 export type DocumentItem = { key: string; group: string; name: string; size: number; modified: string }
 
 const hoa = <T>(body: Record<string, unknown>) => call<T>('/api/hoa', 'POST', body)
@@ -36,7 +36,7 @@ export const loadAll = () => call<{ meetings: MeetingSummary[]; members: Member[
 export const newMeeting = () => hoa<{ meeting: Meeting }>({ action: 'new_meeting' })
 export const getMeeting = (id: string) => hoa<{ meeting: Meeting }>({ action: 'get_meeting', id })
 export const saveMeeting = (meeting: Meeting) =>
-  hoa<{ meeting: Meeting }>({ action: 'save_meeting', id: meeting.id, meeting })
+  hoa<{ meeting: Meeting; filing_failed?: boolean }>({ action: 'save_meeting', id: meeting.id, meeting })
 export const deleteMeeting = (id: string) => hoa<{ deleted: boolean }>({ action: 'delete_meeting', id })
 export const previewPdf = (id: string) => hoa<{ url: string }>({ action: 'preview_pdf', id })
 export const emailMinutes = (id: string, recipients: string[], note: string) =>
@@ -45,8 +45,8 @@ export const listDocuments = () => hoa<{ documents: DocumentItem[] }>({ action: 
 export const documentLink = (key: string) => hoa<{ url: string }>({ action: 'document_link', key })
 
 export type UserAction =
-  | { action: 'create'; email: string; name: string }
-  | { action: 'update'; email: string; new_email: string; name: string }
+  | { action: 'create'; email: string; name: string; property: string; role: string }
+  | { action: 'update'; email: string; new_email: string; name: string; property: string; role: string }
   | { action: 'delete'; email: string }
   | { action: 'reset_password'; email: string }
 export const listUsers = () => call<{ users: AppUser[]; me: string }>('/api/users', 'GET')

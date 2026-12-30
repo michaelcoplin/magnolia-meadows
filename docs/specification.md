@@ -9,11 +9,12 @@ indexed (`X-Robots-Tag: noindex, nofollow`).
 
 ## Screens
 
-| Tab | What it does |
+| Page | What it does |
 |---|---|
+| Home | Opens first, and again when you select the **Magnolia Meadows HOA** title. A welcome with the member's first name, buttons to each section, the latest minutes and their status, step-by-step guidance for the minutes, and short tips. |
 | Minutes | List of saved minutes (newest first) with signing and emailing status. **Start new minutes** opens the form, pre-filled from the latest meeting (or the 2026 minutes the first time). |
 | Documents | The Association's PDFs grouped by folder. Each opens in a new tab through a 5-minute signed link. |
-| Members | Add a member (name + email, temporary password emailed), edit name/email, reset password (new temporary password emailed), remove. |
+| Members | Grouped by property (817, 821, 825 Austin Dr). Add a member (name, email, property, role; temporary password emailed), edit any of those, reset password (new temporary password emailed), remove. Role is HOA Member, or one of the board offices President, Treasurer, Secretary, each held by one member at a time. |
 | Account | Change your own password, sign out. |
 
 ## Minutes form
@@ -27,10 +28,10 @@ Adjournment when it has text, and the Roman numerals renumber.
 | Field | Notes |
 |---|---|
 | Date, start time, location | Header panel and the call-to-order sentence. |
-| Properties | One row per lot: address, members present, votes, assessment paid. The header "N of M Lots Present (P%)" is computed from rows with someone present. |
+| Properties | One row per lot: the property is picked from the three addresses (no repeats), the members present are ticked from the members assigned to that property (with Select all), plus votes and assessment paid. An older hand-typed address or name stays selectable. The header "N of M Lots Present (P%)" is computed from rows with someone present. |
 | Assessments | This year's amount per household and next year's amount per lot. Equal amounts read "keep ... at"; different amounts read "set ... at ..., changed from ...". Totals and the list of paid properties ("817, 821, and 825 Austin Dr.") are computed. Unpaid lots are named as outstanding. |
 | Maintenance, insurance, covenants | Free text, pre-filled with the 2026 wording. |
-| Board | Rows of office + name; a checkbox picks "continue serving without change" or "elected the following". |
+| Board | Rows of office (one of President, Secretary, Treasurer, no repeats) + name (picked from the members; choosing an office fills in its current holder); a checkbox picks "continue serving without change" or "elected the following". |
 | Other business | Optional; a blank line starts a new paragraph. |
 | Adjournment time | Optional; empty prints a blank line to fill in by hand. |
 | Signatures | Per signer: typed name (printed in italics) or a drawn signature (vector lines), plus a date. Left empty, the PDF has a blank signature line for signing a printed copy. The app records who signed and when (`signed_by`, `signed_at`) and keeps that unless the signature changes. |
@@ -39,7 +40,13 @@ If everyone is present the roll-call text says a quorum of 100%. If not, it says
 were represented and does **not** claim a quorum (the quorum rule is in the covenants and has
 not been encoded).
 
+## Signed copy in Documents
+
+When a save leaves both signatures in place, the server renders the PDF and files it at documents/Meeting Minutes/<year> Annual Meeting Minutes (signed).pdf, so it appears on the Documents page. Saving again while still signed replaces it (the bucket is versioned). The meeting records iled_key and iled_at. If filing fails the save still succeeds and the response has iling_failed: true. Clearing a signature or deleting the meeting does not remove the filed copy.
+
 ## PDF
+
+**Make PDF** shows a window while the server generates the PDF (saving unsaved changes first), then an **Open the PDF** button. The same window is used when opening a document. The link is a button the person clicks because a tab opened after a wait is often blocked or blank.
 
 A4, built server-side with fpdf2 (core Times fonts, no images, no Pillow) to match the 2026
 layout: letterhead, date/time/location/quorum panel, numbered section headings, tables, page
@@ -62,7 +69,7 @@ number/float handling for signature points). Fields: see `backend/function/minut
 (`default_form`, `clean_meeting`). Server-owned fields (`id`, `emails`, `pdf_key`,
 `created_*`, `updated_*`, signature `signed_*`) are never taken from the browser.
 
-Members are not in this table: the member list is Cognito (`ListUsers`, `AdminCreateUser`,
+Members are not in this table. A member's property is stored in the Cognito standard address attribute (for example 817 Austin Dr) and the role in the profile attribute, so no schema change was needed. The member list is Cognito (`ListUsers`, `AdminCreateUser`,
 `AdminUpdateUserAttributes`, `AdminDeleteUser`, `AdminSetUserPassword`). The display name is the
 Cognito `name` attribute.
 

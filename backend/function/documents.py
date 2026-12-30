@@ -11,6 +11,7 @@ from common import ValidationError
 LINK_SECONDS = 300
 DOC_PREFIX = "documents/"
 MINUTES_PREFIX = "minutes/"
+SIGNED_GROUP = "Meeting Minutes"
 
 _s3 = None
 
@@ -82,6 +83,13 @@ def link(key, filename: str = "") -> str:
 
 def save_minutes_pdf(meeting_id: str, data: bytes) -> str:
     key = f"{MINUTES_PREFIX}{meeting_id}.pdf"
+    s3().put_object(Bucket=bucket(), Key=key, Body=data, ContentType="application/pdf")
+    return key
+
+
+def file_signed_minutes(year: int, data: bytes) -> str:
+    """Post the fully signed minutes in the Documents page, under Meeting Minutes."""
+    key = f"{DOC_PREFIX}{SIGNED_GROUP}/{year} Annual Meeting Minutes (signed).pdf"
     s3().put_object(Bucket=bucket(), Key=key, Body=data, ContentType="application/pdf")
     return key
 

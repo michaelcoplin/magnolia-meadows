@@ -276,6 +276,8 @@ def clean_meeting(raw, existing: dict | None, caller_email: str, today: str, now
     meeting["id"] = old.get("id") or uuid.uuid4().hex[:12]
     meeting["emails"] = old.get("emails", [])
     meeting["pdf_key"] = old.get("pdf_key", "")
+    meeting["filed_key"] = old.get("filed_key", "")
+    meeting["filed_at"] = old.get("filed_at", "")
     meeting["created_at"] = old.get("created_at") or now
     meeting["created_by"] = old.get("created_by") or caller_email
     meeting["updated_at"] = now

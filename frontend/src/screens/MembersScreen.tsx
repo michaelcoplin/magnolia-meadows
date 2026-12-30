@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { listUsers, userAction, type AppUser, type UserAction } from '../api'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { PROPERTIES, ROLES } from '../lib/minutes'
 
 type Pending = { kind: 'delete' | 'reset_password'; user: AppUser }
 
@@ -14,9 +15,13 @@ export function MembersScreen({ me, onChanged }: { me: string; onChanged: () => 
   const [users, setUsers] = useState<AppUser[] | null>(null)
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
+  const [property, setProperty] = useState('')
+  const [role, setRole] = useState('')
   const [editing, setEditing] = useState<AppUser | null>(null)
   const [editName, setEditName] = useState('')
   const [editEmail, setEditEmail] = useState('')
+  const [editProperty, setEditProperty] = useState('')
+  const [editRole, setEditRole] = useState('')
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
@@ -53,9 +58,11 @@ export function MembersScreen({ me, onChanged }: { me: string; onChanged: () => 
   async function add(e: React.FormEvent) {
     e.preventDefault()
     const target = email.trim()
-    if (await run({ action: 'create', email: target, name: name.trim() }, `${name.trim()} was added. They were emailed a temporary password.`)) {
+    if (await run({ action: 'create', email: target, name: name.trim(), property, role }, `${name.trim()} was added. They were emailed a temporary password.`)) {
       setName('')
       setEmail('')
+      setProperty('')
+      setRole('')
     }
   }
 
@@ -63,6 +70,8 @@ export function MembersScreen({ me, onChanged }: { me: string; onChanged: () => 
     setEditing(u)
     setEditName(u.name)
     setEditEmail(u.email)
+    setEditProperty(u.property)
+    setEditRole(u.role)
     setError('')
     setMessage('')
   }
@@ -71,7 +80,7 @@ export function MembersScreen({ me, onChanged }: { me: string; onChanged: () => 
     e.preventDefault()
     if (!editing) return
     const ok = await run(
-      { action: 'update', email: editing.email, new_email: editEmail.trim(), name: editName.trim() },
+      { action: 'update', email: editing.email, new_email: editEmail.trim(), name: editName.trim(), property: editProperty, role: editRole },
       `${editName.trim()} was updated.`,
     )
     if (ok) setEditing(null)
@@ -86,6 +95,11 @@ export function MembersScreen({ me, onChanged }: { me: string; onChanged: () => 
     else await run({ action: 'reset_password', email: user.email }, `A temporary password was emailed to ${label}.`)
   }
 
+  // One group per property, in house-number order, then anyone without a property yet.
+  const groups = [
+    ...PROPERTIES.map((p) => ({ key: p, title: `${p} Austin Dr`, members: (users ?? []).filter((u) => u.property === p) })),
+    { key: 'none', title: 'No property chosen', members: (users ?? []).filter((u) => !PROPERTIES.some((p) => p === u.property)) },
+  ].filter((g) => g.members.length > 0)
   return (
     <section className="screen">
       <h1>Members</h1>
@@ -95,36 +109,41 @@ export function MembersScreen({ me, onChanged }: { me: string; onChanged: () => 
       </p>
 
       {users === null && !error && <p className="hint">Loading…</p>}
-      <ul className="people">
-        {users?.map((u) => {
-          const mine = u.email.toLowerCase() === me.toLowerCase()
-          const label = u.name || u.email
-          return (
-            <li key={u.email} className="person">
-              <div>
-                <strong>{label}</strong>
-                {mine && <em> (you)</em>}
-                <span className="sub">{u.email}</span>
-                <span className="sub">{statusText(u.status)}</span>
-              </div>
-              <div className="row wrap">
-                <button type="button" disabled={busy} onClick={() => startEdit(u)} aria-label={`Edit ${label}`}>Edit</button>
-                {!mine && (
-                  <>
-                    <button type="button" disabled={busy} onClick={() => setPending({ kind: 'reset_password', user: u })} aria-label={`Reset password for ${label}`}>
-                      Reset password
-                    </button>
-                    <button type="button" className="danger" disabled={busy} onClick={() => setPending({ kind: 'delete', user: u })} aria-label={`Remove ${label}`}>
-                      Remove
-                    </button>
-                  </>
-                )}
-              </div>
-            </li>
-          )
-        })}
-      </ul>
-
+      {groups.map((g) => (
+        <div key={g.key} className="group">
+          <h2>{g.title}</h2>
+          <ul className="people">
+            {g.members.map((u) => {
+              const mine = u.email.toLowerCase() === me.toLowerCase()
+              const label = u.name || u.email
+              return (
+                <li key={u.email} className="person">
+                  <div>
+                    <strong>{label}</strong>
+                    {mine && <em> (you)</em>}
+                    <span className="sub">{u.role || 'No role chosen yet'}</span>
+                    <span className="sub">{u.email}</span>
+                    <span className="sub">{statusText(u.status)}</span>
+                  </div>
+                  <div className="row wrap">
+                    <button type="button" disabled={busy} onClick={() => startEdit(u)} aria-label={`Edit ${label}`}>Edit</button>
+                    {!mine && (
+                      <>
+                        <button type="button" disabled={busy} onClick={() => setPending({ kind: 'reset_password', user: u })} aria-label={`Reset password for ${label}`}>
+                          Reset password
+                        </button>
+                        <button type="button" className="danger" disabled={busy} onClick={() => setPending({ kind: 'delete', user: u })} aria-label={`Remove ${label}`}>
+                          Remove
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      ))}
       <form onSubmit={add} className="card-form">
         <h2>Add a member</h2>
         <label>
@@ -134,6 +153,24 @@ export function MembersScreen({ me, onChanged }: { me: string; onChanged: () => 
         <label>
           Email address
           <input type="email" inputMode="email" autoCapitalize="none" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} required />
+        </label>
+        <label>
+          Property
+          <select value={property} onChange={(e) => setProperty(e.target.value)} required>
+            <option value="">Choose a property</option>
+            {PROPERTIES.map((p) => (
+              <option key={p} value={p}>{p} Austin Dr</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Role
+          <select value={role} onChange={(e) => setRole(e.target.value)} required>
+            <option value="">Choose a role</option>
+            {ROLES.map((r) => (
+              <option key={r} value={r}>{r}</option>
+            ))}
+          </select>
         </label>
         <p className="hint">They get an email with a temporary password and choose their own when they first sign in.</p>
         <button className="primary" type="submit" disabled={busy}>Add and send invitation</button>
@@ -154,6 +191,26 @@ export function MembersScreen({ me, onChanged }: { me: string; onChanged: () => 
               Email address
               <input type="email" inputMode="email" autoCapitalize="none" value={editEmail} onChange={(e) => setEditEmail(e.target.value)} required />
             </label>
+            <label>
+              Property
+              <select value={editProperty} onChange={(e) => setEditProperty(e.target.value)} required>
+                <option value="">Choose a property</option>
+                {PROPERTIES.map((p) => (
+                  <option key={p} value={p}>{p} Austin Dr</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Role
+              <select value={editRole} onChange={(e) => setEditRole(e.target.value)} required>
+                <option value="">Choose a role</option>
+                {ROLES.map((r) => (
+                  <option key={r} value={r}>{r}</option>
+                ))}
+              </select>
+            </label>
+            <p className="hint">Each board office (President, Treasurer, Secretary) has one holder. To give it to someone else, first change the current holder to HOA Member.
+            </p>
             <p className="hint">The email is also how they sign in. If you change it, they sign in with the new one.</p>
             <div className="row">
               <button type="button" onClick={() => setEditing(null)}>Cancel</button>

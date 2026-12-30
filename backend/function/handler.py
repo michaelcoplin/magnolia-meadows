@@ -85,7 +85,7 @@ def _put_meeting(meeting: dict) -> None:
 
 
 def _members() -> list[dict]:
-    return [{"email": m["email"], "name": m["name"]} for m in users.list_users()]
+    return [{"email": m["email"], "name": m["name"], "property": m["property"], "role": m["role"]} for m in users.list_users()]
 
 
 def _display_name(email: str) -> str:
@@ -118,7 +118,20 @@ def _meetings_post(body: dict, caller: str) -> dict:
         existing = _get_meeting(body["id"]) if body.get("id") else None
         meeting = minutes.clean_meeting(body.get("meeting"), existing, caller, _today(), _now())
         _put_meeting(meeting)
-        return common.ok({"meeting": meeting})
+        filing_failed = False
+        if minutes.is_signed(meeting):
+            # Fully signed: keep a copy of the signed PDF in Documents > Meeting Minutes.
+            # The save above already succeeded, so a filing problem is reported, not fatal.
+            try:
+                data, pdf_key = _make_pdf(meeting)
+                meeting["pdf_key"] = pdf_key
+                meeting["filed_key"] = documents.file_signed_minutes(minutes.year_of(meeting), data)
+                meeting["filed_at"] = _now()
+                _put_meeting(meeting)
+            except Exception:
+                logger.exception("Could not file the signed minutes")
+                filing_failed = True
+        return common.ok({"meeting": meeting, "filing_failed": filing_failed})
 
     if action == "delete_meeting":
         meeting = _get_meeting(body.get("id"))
@@ -164,9 +177,9 @@ def _users_post(body: dict, caller: str) -> dict:
     email = body.get("email")
     message = ""
     if action == "create":
-        users.create_user(email, body.get("name"))
+        users.create_user(email, body.get("name"), body.get("property"), body.get("role"))
     elif action == "update":
-        users.update_user(email, body.get("new_email") or email, body.get("name"))
+        users.update_user(email, body.get("new_email") or email, body.get("name"), body.get("property"), body.get("role"))
     elif action == "delete":
         users.delete_user(email, caller)
     elif action == "reset_password":

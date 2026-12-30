@@ -159,7 +159,8 @@ class HoaStack(Stack):
         # Minutes and temporary-password emails go out from one verified address. SES v2 SendEmail
         # needs "*" as the resource, so the From address is pinned with a condition instead.
         fn.add_to_role_policy(iam.PolicyStatement(
-            actions=["ses:SendEmail"],
+            # SendRawEmail is what SES checks for the minutes email (a raw message with the PDF attached).
+            actions=["ses:SendEmail", "ses:SendRawEmail"],
             resources=["*"],
             conditions={"StringEquals": {"ses:FromAddress": from_email}},
         ))

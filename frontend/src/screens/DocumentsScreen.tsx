@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { documentLink, listDocuments, type DocumentItem } from '../api'
-import { openLink } from '../lib/openLink'
+import { usePdfDialog } from '../components/usePdfDialog'
 
 function sizeText(bytes: number): string {
   return bytes >= 1_000_000 ? `${(bytes / 1_000_000).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1000))} KB`
@@ -9,6 +9,7 @@ function sizeText(bytes: number): string {
 export function DocumentsScreen() {
   const [docs, setDocs] = useState<DocumentItem[] | null>(null)
   const [error, setError] = useState('')
+  const pdf = usePdfDialog()
 
   useEffect(() => {
     let live = true
@@ -20,14 +21,7 @@ export function DocumentsScreen() {
     }
   }, [])
 
-  async function open(doc: DocumentItem) {
-    setError('')
-    try {
-      await openLink(async () => (await documentLink(doc.key)).url)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not open that document.')
-    }
-  }
+  const open = (doc: DocumentItem) => pdf.run(doc.name, async () => (await documentLink(doc.key)).url)
 
   const groups = [...new Set((docs ?? []).map((d) => d.group))]
 
@@ -55,6 +49,7 @@ export function DocumentsScreen() {
         </div>
       ))}
       {error && <p role="alert" className="error">{error}</p>}
+      {pdf.dialog}
     </section>
   )
 }
