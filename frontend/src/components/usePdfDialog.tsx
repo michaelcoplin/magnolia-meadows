@@ -6,12 +6,12 @@ import { PdfDialog, type PdfState } from './PdfDialog'
 export function usePdfDialog() {
   const [state, setState] = useState<PdfState | null>(null)
 
-  const run = useCallback(async (title: string, getUrl: () => Promise<string>) => {
-    setState({ title, phase: 'working' })
+  const run = useCallback(async (title: string, getUrl: () => Promise<string>, kind?: string) => {
+    setState({ title, phase: 'working', kind })
     try {
-      setState({ title, phase: 'ready', url: await getUrl() })
+      setState({ title, phase: 'ready', url: await getUrl(), kind })
     } catch (err) {
-      setState({ title, phase: 'error', error: err instanceof Error ? err.message : 'Could not make the PDF. Try again.' })
+      setState({ title, phase: 'error', kind, error: err instanceof Error ? err.message : 'Could not make the PDF. Try again.' })
     }
   }, [])
 

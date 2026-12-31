@@ -3,6 +3,8 @@ import { useEffect, useRef } from 'react'
 export type PdfState = {
   title: string
   phase: 'working' | 'ready' | 'error'
+  // What is being opened: the PDF being made, or a posted file ("document", "image").
+  kind?: string
   url?: string
   error?: string
 }
@@ -13,6 +15,7 @@ export type PdfState = {
 export function PdfDialog({ state, onClose }: { state: PdfState; onClose: () => void }) {
   const closeRef = useRef<HTMLButtonElement>(null)
   const working = state.phase === 'working'
+  const kind = state.kind ?? 'PDF'
 
   useEffect(() => {
     if (working) return
@@ -32,18 +35,18 @@ export function PdfDialog({ state, onClose }: { state: PdfState; onClose: () => 
         {working && (
           <p className="busy-line" role="status">
             <span className="spinner" aria-hidden="true" />
-            Generating the PDF. This takes a few seconds, please wait.
+            {kind === 'PDF' ? 'Generating the PDF.' : 'Getting the file.'} This takes a few seconds, please wait.
           </p>
         )}
         {state.phase === 'ready' && (
-          <p role="status">Your PDF is ready.</p>
+          <p role="status">Your {kind} is ready.</p>
         )}
         {state.phase === 'error' && <p role="alert" className="error">{state.error}</p>}
         <div className="row">
           {!working && <button ref={closeRef} onClick={onClose}>Close</button>}
           {state.phase === 'ready' && state.url && (
             <a className="button primary" href={state.url} target="_blank" rel="noopener noreferrer" onClick={onClose}>
-              Open the PDF
+              Open the {kind}
             </a>
           )}
         </div>

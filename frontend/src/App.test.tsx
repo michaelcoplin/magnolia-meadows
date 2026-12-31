@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { emptySignature, type Meeting } from './lib/minutes'
+import { emptySignature, type Layout, type Meeting } from './lib/minutes'
 
 const api = vi.hoisted(() => ({
   loadAll: vi.fn(),
@@ -13,6 +13,11 @@ const api = vi.hoisted(() => ({
   emailMinutes: vi.fn(),
   listDocuments: vi.fn(),
   documentLink: vi.fn(),
+  uploadDocument: vi.fn(),
+  deleteDocument: vi.fn(),
+  listTemplates: vi.fn(),
+  saveTemplate: vi.fn(),
+  deleteTemplate: vi.fn(),
   listUsers: vi.fn(),
   userAction: vi.fn(),
 }))
@@ -22,6 +27,25 @@ vi.mock('./lib/auth', async (original) => ({ ...(await original<typeof import('.
 
 import { App } from './App'
 
+const defaultLayout: Layout = {
+  id: 'default',
+  name: 'Default',
+  sections: [
+    { id: 'call_to_order', type: 'call_to_order', title: 'Call to order', items: [] },
+    { id: 'roll_call', type: 'roll_call', title: 'Roll call & quorum', items: [] },
+    { id: 'assessments', type: 'assessments', title: 'Financial report & annual assessments', items: [] },
+    {
+      id: 'maintenance', type: 'text', title: 'Maintenance & insurance',
+      items: [
+        { id: 'landscaping', heading: 'Landscaping & Detention Pond', text: '' },
+        { id: 'insurance', heading: 'Liability Insurance', text: '' },
+      ],
+    },
+    { id: 'board', type: 'board', title: 'Board of directors', items: [] },
+    { id: 'covenants', type: 'text', title: 'Covenants and restrictions', items: [{ id: 'covenants', heading: '', text: '' }] },
+    { id: 'adjournment', type: 'adjournment', title: 'Adjournment', items: [] },
+  ],
+}
 const meeting: Meeting = {
   id: 'm1',
   meeting_date: '2026-12-05',
@@ -33,15 +57,13 @@ const meeting: Meeting = {
   ],
   amount_current: '500.00',
   amount_next: '500.00',
-  landscaping_text: 'Keep the landscaper.',
-  insurance_text: 'Keep the insurance.',
+  template: defaultLayout,
+  texts: { landscaping: 'Keep the landscaper.', insurance: 'Keep the insurance.', covenants: 'Unchanged.' },
   board_unchanged: true,
   board: [
     { office: 'President', name: 'Charles Varon' },
     { office: 'Secretary', name: 'Michael Coplin' },
   ],
-  covenants_text: 'Unchanged.',
-  other_business: '',
   adjourn_time: '',
   signatures: { secretary: emptySignature(), president: emptySignature() },
   emails: [],
@@ -71,6 +93,10 @@ async function start() {
   await tab('Minutes')
   await screen.findByRole('heading', { name: 'Meeting minutes' })
 }
+async function openMeeting() {
+  await userEvent.click(screen.getByText('2026 Annual Meeting'))
+  await userEvent.click(await screen.findByRole('button', { name: 'Expand all' }))
+}
 const tab = (name: string) => userEvent.click(within(screen.getByRole('navigation', { name: 'Main' })).getByRole('button', { name }))
 
 beforeEach(() => {
@@ -81,6 +107,7 @@ beforeEach(() => {
   api.getMeeting.mockResolvedValue({ meeting })
   api.newMeeting.mockResolvedValue({ meeting: { ...meeting, id: undefined } })
   api.listUsers.mockResolvedValue({ users, me: 'michael@example.com' })
+  api.listTemplates.mockResolvedValue({ templates: [], default_template: defaultLayout })
   api.listDocuments.mockResolvedValue({
     documents: [
       { key: 'documents/Governing Documents/Covenants.pdf', group: 'Governing Documents', name: 'Covenants', size: 1_200_000, modified: '' },
@@ -143,7 +170,7 @@ describe('minutes editor', () => {
   it('loads a meeting, saves edits and reports that it saved', async () => {
     api.saveMeeting.mockImplementation(async (m: Meeting) => ({ meeting: m }))
     await start()
-    await userEvent.click(screen.getByText('2026 Annual Meeting'))
+    await openMeeting()
     const location = await screen.findByLabelText('Location')
     expect(screen.getByText(/2 of 2 lots present \(100%\)/)).toBeInTheDocument()
     await userEvent.clear(location)
@@ -157,7 +184,7 @@ describe('minutes editor', () => {
 
   it('updates the quorum text when a property has nobody present', async () => {
     await start()
-    await userEvent.click(screen.getByText('2026 Annual Meeting'))
+    await openMeeting()
     const second = (await screen.findAllByRole('group', { name: 'Members present' }))[1]
     await userEvent.click(within(second).getByRole('checkbox', { name: 'Charles Varon' }))
     expect(screen.getByText(/1 of 2 lots present \(50%\)/)).toBeInTheDocument()
@@ -166,7 +193,7 @@ describe('minutes editor', () => {
   it('picks the property from a list and ticks members of that property only', async () => {
     api.saveMeeting.mockImplementation(async (m: Meeting) => ({ meeting: m }))
     await start()
-    await userEvent.click(screen.getByText('2026 Annual Meeting'))
+    await openMeeting()
     const [first] = await screen.findAllByRole('group', { name: 'Members present' })
     // the first row is 817 with Sue and Martin ticked
     expect(within(first).getByRole('checkbox', { name: 'Sue Varon' })).toBeChecked()
@@ -183,7 +210,7 @@ describe('minutes editor', () => {
 
   it('offers only the three properties and does not allow the same one twice', async () => {
     await start()
-    await userEvent.click(screen.getByText('2026 Annual Meeting'))
+    await openMeeting()
     const selects = await screen.findAllByLabelText('Property address')
     expect(within(selects[0]).getAllByRole('option').map((o) => o.textContent)).toEqual(['817 Austin Dr', '825 Austin Dr'])
     await userEvent.selectOptions(selects[1], '825 Austin Dr., Smyrna, GA 30082')
@@ -203,7 +230,7 @@ describe('minutes editor', () => {
       meeting: { ...meeting, lots: [{ address: '1 Old Rd', members: 'Someone Gone', votes: 1, paid: true }] },
     })
     await start()
-    await userEvent.click(screen.getByText('2026 Annual Meeting'))
+    await openMeeting()
     expect(await screen.findByLabelText('Property address')).toHaveValue('1 Old Rd')
     expect(screen.getByRole('checkbox', { name: /Someone Gone/ })).toBeChecked()
   })
@@ -211,7 +238,7 @@ describe('minutes editor', () => {
   it('picks board offices from the three positions and names from the members', async () => {
     api.saveMeeting.mockImplementation(async (m: Meeting) => ({ meeting: m }))
     await start()
-    await userEvent.click(screen.getByText('2026 Annual Meeting'))
+    await openMeeting()
     const offices = await screen.findAllByLabelText('Office')
     expect(within(offices[0]).getAllByRole('option').map((o) => o.textContent)).toEqual(['President', 'Treasurer'])
     expect(within(offices[1]).getAllByRole('option').map((o) => o.textContent)).toEqual(['Secretary', 'Treasurer'])
@@ -234,20 +261,20 @@ describe('minutes editor', () => {
   it('fills in the current holder when an office is chosen', async () => {
     api.getMeeting.mockResolvedValue({ meeting: { ...meeting, board: [{ office: '', name: '' }] } })
     await start()
-    await userEvent.click(screen.getByText('2026 Annual Meeting'))
+    await openMeeting()
     await userEvent.selectOptions(await screen.findByLabelText('Office'), 'Treasurer')
     expect(screen.getByLabelText('Board member')).toHaveValue('Martin Varon')
   })
   it('shows a server problem instead of failing silently', async () => {    api.saveMeeting.mockRejectedValue(new Error("'meeting date' must be a date"))
     await start()
-    await userEvent.click(screen.getByText('2026 Annual Meeting'))
+    await openMeeting()
     await userEvent.click(await screen.findByRole('button', { name: 'Save' }))
     expect(await screen.findByRole('alert')).toHaveTextContent("'meeting date' must be a date")
   })
 
   it('asks before leaving with unsaved changes', async () => {
     await start()
-    await userEvent.click(screen.getByText('2026 Annual Meeting'))
+    await openMeeting()
     await userEvent.type(await screen.findByLabelText('Location'), '!')
     await userEvent.click(document.querySelector('button.back')!)
     const dialog = screen.getByRole('alertdialog')
@@ -261,7 +288,7 @@ describe('minutes editor', () => {
   it('signs by typing a name, with the date filled in', async () => {
     api.saveMeeting.mockImplementation(async (m: Meeting) => ({ meeting: m }))
     await start()
-    await userEvent.click(screen.getByText('2026 Annual Meeting'))
+    await openMeeting()
     const group = await screen.findByRole('group', { name: 'Signature of Michael Coplin, Secretary' })
     await userEvent.type(within(group).getByLabelText('Type your name to sign'), 'Michael Coplin')
     expect(within(group).getByLabelText('Date signed')).not.toHaveValue('')
@@ -312,7 +339,7 @@ describe('minutes editor', () => {
     api.saveMeeting.mockImplementation(async (m: Meeting) => ({ meeting: m }))
     api.previewPdf.mockRejectedValue(new Error('Something went wrong'))
     await start()
-    await userEvent.click(screen.getByText('2026 Annual Meeting'))
+    await openMeeting()
     await userEvent.type(await screen.findByLabelText('Location'), '!')
     await userEvent.click(screen.getByRole('button', { name: 'Make PDF' }))
     expect(api.saveMeeting).toHaveBeenCalledTimes(1)
@@ -322,8 +349,127 @@ describe('minutes editor', () => {
   it('starts new minutes from the server defaults', async () => {
     await start()
     await userEvent.click(screen.getByRole('button', { name: 'Start new minutes' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Expand all' }))
     expect(await screen.findByLabelText('Location')).toHaveValue(meeting.location)
     expect(api.newMeeting).toHaveBeenCalled()
+  })
+})
+
+describe('minutes sections and templates', () => {
+  const open = async () => {
+    await start()
+    await userEvent.click(screen.getByText('2026 Annual Meeting'))
+    await screen.findByRole('button', { name: 'Expand all' })
+  }
+  const section = (name: string) => screen.getByRole('button', { name })
+
+  it('loads every section collapsed and opens one when it is clicked', async () => {
+    await open()
+    for (const name of ['Meeting', 'Roll call & quorum', 'Maintenance & insurance', 'Board of directors', 'Signatures']) {
+      expect(section(name)).toHaveAttribute('aria-expanded', 'false')
+    }
+    expect(screen.queryByLabelText('Location')).not.toBeInTheDocument()
+    await userEvent.click(section('Meeting'))
+    expect(section('Meeting')).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByLabelText('Location')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Property address')).not.toBeInTheDocument()
+    await userEvent.click(section('Meeting'))
+    expect(screen.queryByLabelText('Location')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Expand all' }))
+    expect(screen.getByLabelText('Location')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Collapse all' }))
+    expect(screen.queryByLabelText('Location')).not.toBeInTheDocument()
+  })
+
+  it('renames a section, removes a sub section and saves the result as a new template', async () => {
+    api.saveTemplate.mockImplementation(async (name: string, sections: Layout['sections']) => {
+      const saved = { id: 't1', name, sections }
+      return { templates: [saved], default_template: defaultLayout, saved }
+    })
+    api.saveMeeting.mockImplementation(async (m: Meeting) => ({ meeting: m }))
+    await open()
+    await userEvent.click(section('Template: Default'))
+    await userEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+    const title = screen.getByDisplayValue('Maintenance & insurance')
+    await userEvent.clear(title)
+    await userEvent.type(title, 'Maintenance')
+    await userEvent.click(screen.getByRole('button', { name: 'Remove sub section Liability Insurance' }))
+    await userEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
+    expect(section('Maintenance')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Liability Insurance')).not.toBeInTheDocument()
+    expect(screen.getByText(/Changed from the built-in Default template/)).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Save as new template' }))
+    await userEvent.type(screen.getByLabelText('Template name'), 'Short')
+    await userEvent.click(screen.getByRole('button', { name: 'Save template' }))
+    expect(await screen.findByRole('button', { name: 'Template: Short' })).toBeInTheDocument()
+    const [name, sections] = api.saveTemplate.mock.calls[0]
+    expect(name).toBe('Short')
+    const maintenance = sections.find((s: { id: string }) => s.id === 'maintenance')
+    expect(maintenance.title).toBe('Maintenance')
+    expect(maintenance.items).toEqual([{ id: 'landscaping', heading: 'Landscaping & Detention Pond', text: 'Keep the landscaper.' }])
+
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.saveMeeting).toHaveBeenCalled())
+    expect(api.saveMeeting.mock.calls[0][0].template).toMatchObject({ id: 't1', name: 'Short' })
+  })
+
+  it('adds a new section and sub section with their own wording', async () => {
+    await open()
+    await userEvent.click(section('Template: Default'))
+    await userEvent.click(screen.getByRole('button', { name: 'Edit layout' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add a section' }))
+    const titles = screen.getAllByLabelText('Section title') as HTMLInputElement[]
+    const added = titles.find((i) => i.value === 'New section')!
+    await userEvent.clear(added)
+    await userEvent.type(added, 'Safety')
+    expect(section('Safety')).toBeInTheDocument()
+    // new sections sit before Adjournment
+    const names = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)
+    expect(names.indexOf('Safety›')).toBe(names.indexOf('Adjournment›') - 1)
+    await userEvent.type(screen.getAllByLabelText('Safety').at(-1)!, 'Fence checked.')
+    expect(screen.getAllByLabelText('Safety').at(-1)).toHaveValue('Fence checked.')
+  })
+
+  it('loads a saved template, keeps typed wording, and reverts to the default', async () => {
+    const short: Layout = { id: 't1', name: 'Short', sections: defaultLayout.sections.filter((s) => s.id !== 'covenants') }
+    api.listTemplates.mockResolvedValue({ templates: [short], default_template: defaultLayout })
+    await open()
+    await userEvent.click(section('Template: Default'))
+    expect(await screen.findByRole('button', { name: 'Load Short' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Revert to Default' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: 'Load Short' }))
+    expect(section('Template: Short')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Covenants and restrictions' })).not.toBeInTheDocument()
+    expect(screen.getByText('You have unsaved changes.')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Revert to Default' }))
+    await userEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Use Default' }))
+    expect(section('Template: Default')).toBeInTheDocument()
+    expect(section('Covenants and restrictions')).toBeInTheDocument()
+    await userEvent.click(section('Covenants and restrictions'))
+    expect(screen.getByLabelText('Covenants and restrictions')).toHaveValue('Unchanged.')
+  })
+
+  it('renames and deletes a saved template, never the built-in Default', async () => {
+    const short: Layout = { id: 't1', name: 'Short', sections: defaultLayout.sections }
+    api.listTemplates.mockResolvedValue({ templates: [short], default_template: defaultLayout })
+    api.saveTemplate.mockResolvedValue({ templates: [{ ...short, name: 'Brief' }], default_template: defaultLayout, saved: { ...short, name: 'Brief' } })
+    api.deleteTemplate.mockResolvedValue({ templates: [], default_template: defaultLayout })
+    await open()
+    await userEvent.click(section('Template: Default'))
+    expect(screen.queryByRole('button', { name: 'Rename Default' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Delete Default' })).not.toBeInTheDocument()
+    await userEvent.click(await screen.findByRole('button', { name: 'Rename Short' }))
+    const input = screen.getByLabelText('New template name')
+    await userEvent.clear(input)
+    await userEvent.type(input, 'Brief')
+    await userEvent.click(within(input.closest('form')!).getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('button', { name: 'Load Brief' })).toBeInTheDocument()
+    expect(api.saveTemplate).toHaveBeenCalledWith('Brief', short.sections, 't1')
+    await userEvent.click(screen.getByRole('button', { name: 'Delete Brief' }))
+    await userEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Load Brief' })).not.toBeInTheDocument())
+    expect(api.deleteTemplate).toHaveBeenCalledWith('t1')
   })
 })
 
@@ -339,6 +485,71 @@ describe('documents', () => {
     const link = await within(dialog).findByRole('link', { name: 'Open the PDF' })
     expect(link).toHaveAttribute('href', 'https://signed.example/doc.pdf')
     expect(api.documentLink).toHaveBeenCalledWith('documents/Governing Documents/Covenants.pdf')
+  })
+
+  it('uploads into an existing or new category and only removes uploaded documents', async () => {
+    const added = { key: 'documents/Insurance/Policy.pdf', group: 'Insurance', name: 'Policy', size: 2000, modified: '', removable: true }
+    api.uploadDocument.mockResolvedValue({ document: added, documents: [...(await api.listDocuments()).documents, added] })
+    api.deleteDocument.mockResolvedValue({ documents: (await api.listDocuments()).documents })
+    await start()
+    await tab('Documents')
+    await screen.findByRole('heading', { name: 'Governing Documents' })
+    expect(screen.queryByRole('button', { name: /^Remove/ })).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Upload a document' }))
+    const category = screen.getByLabelText('Category')
+    expect(within(category).getAllByRole('option').map((o) => o.textContent)).toEqual(['Governing Documents', 'Registration', 'New category…'])
+    await userEvent.upload(screen.getByLabelText('File (PDF, Word or image)'), new File(['%PDF-1.4'], 'Policy.pdf', { type: 'application/pdf' }))
+    expect(screen.getByLabelText('Title')).toHaveValue('Policy')
+    await userEvent.selectOptions(category, '__new__')
+    await userEvent.type(screen.getByLabelText('New category name'), 'Insurance')
+    await userEvent.click(screen.getByRole('button', { name: 'Upload' }))
+    expect(api.uploadDocument).toHaveBeenCalledWith('Insurance', 'Policy', expect.any(String))
+    expect(await screen.findByRole('heading', { name: 'Insurance' })).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Remove Policy' }))
+    await userEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
+    expect(api.deleteDocument).toHaveBeenCalledWith('documents/Insurance/Policy.pdf')
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Insurance' })).not.toBeInTheDocument())
+  })
+
+  it('uploads Word and image files and labels and opens them by type', async () => {
+    const docx = { key: 'documents/Forms/Application.docx', group: 'Forms', name: 'Application', ext: 'docx', size: 2000, modified: '', removable: true }
+    const img = { key: 'documents/Forms/Gate.png', group: 'Forms', name: 'Gate', ext: 'png', size: 3000, modified: '', removable: true }
+    api.uploadDocument.mockResolvedValueOnce({ document: docx, documents: [docx] }).mockResolvedValueOnce({ document: img, documents: [docx, img] })
+    api.documentLink.mockResolvedValue({ url: 'https://signed.example/Gate.png' })
+    await start()
+    await tab('Documents')
+    for (const [file, title] of [['Application.docx', 'Application'], ['Gate.png', 'Gate']]) {
+      await userEvent.click(await screen.findByRole('button', { name: 'Upload a document' }))
+      await userEvent.upload(screen.getByLabelText('File (PDF, Word or image)'), new File(['x'], file))
+      expect(screen.getByLabelText('Title')).toHaveValue(title)
+      if (file.endsWith('docx')) {
+        await userEvent.selectOptions(screen.getByLabelText('Category'), '__new__')
+        await userEvent.type(screen.getByLabelText('New category name'), 'Forms')
+      } else {
+        await userEvent.selectOptions(screen.getByLabelText('Category'), 'Forms')
+      }
+      await userEvent.click(screen.getByRole('button', { name: 'Upload' }))
+      await screen.findByRole('button', { name: new RegExp('^' + title) })
+    }
+    expect(api.uploadDocument).toHaveBeenNthCalledWith(1, 'Forms', 'Application', expect.any(String))
+    expect(api.uploadDocument).toHaveBeenNthCalledWith(2, 'Forms', 'Gate', expect.any(String))
+    expect(screen.getByText('Word, 2 KB')).toBeInTheDocument()
+    expect(screen.getByText('Image, 3 KB')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /^Gate/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'Gate' })
+    expect(await within(dialog).findByRole('link', { name: 'Open the image' })).toHaveAttribute('href', 'https://signed.example/Gate.png')
+  })
+
+  it('rejects files that are not PDF, Word or image files', async () => {
+    await start()
+    await tab('Documents')
+    await userEvent.click(await screen.findByRole('button', { name: 'Upload a document' }))
+    await userEvent.upload(screen.getByLabelText('File (PDF, Word or image)'), new File(['x'], 'notes.txt', { type: 'text/plain' }), { applyAccept: false })
+    await userEvent.click(screen.getByRole('button', { name: 'Upload' }))
+    expect(await screen.findByText('Only PDF, Word and image files can be uploaded.')).toBeInTheDocument()
+    expect(api.uploadDocument).not.toHaveBeenCalled()
   })
 })
 describe('members', () => {

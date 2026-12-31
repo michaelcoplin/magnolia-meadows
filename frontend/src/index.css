@@ -201,3 +201,21 @@ input[type='date'], input[type='time'] { min-height: 46px; }
 fieldset.who { display: flex; flex-direction: column; gap: 4px; grid-template-columns: none; background: #fff; }
 fieldset.who .check { padding: 6px 4px; }
 fieldset.who .check .sub { margin: 0 0 0 4px; }
+.doc-item { display: flex; gap: 8px; align-items: stretch; }
+.doc-item > .doc { flex: 1; width: auto; }
+.doc-item > button.danger { flex: none; }
+/* ---------- collapsible sections of the minutes ---------- */
+.fold { border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); box-shadow: var(--shadow); }
+.fold > h2 { margin: 0; font-size: 1rem; }
+.fold-head { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 10px; text-align: left; font-weight: 700; padding: 12px 14px; min-height: 52px; border: 0; background: none; box-shadow: none; }
+.fold-head .chev { transition: transform 0.15s; flex: none; }
+.fold-head[aria-expanded='true'] .chev { transform: rotate(90deg); }
+.fold-body { display: flex; flex-direction: column; gap: 10px; padding: 0 14px 14px; }
+.fold-tools { display: flex; justify-content: flex-end; }
+.layout-box { border: 1px dashed #94a3b8; border-radius: var(--radius-sm); padding: 10px; display: flex; flex-direction: column; gap: 8px; background: #f8fafc; }
+.layout-box .row { flex-wrap: wrap; }
+.layout-box .row > button { flex: 1 1 auto; }
+.template-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.template-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 8px 10px; background: #fff; }
+.template-list li .name { flex: 1 1 140px; font-weight: 600; }
+.template-list li form { flex: 1 1 100%; display: flex; gap: 8px; }

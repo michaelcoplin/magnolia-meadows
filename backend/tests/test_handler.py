@@ -72,18 +72,21 @@ class FakeSes:
 
 class FakeS3:
     def __init__(self):
-        self.objects = {}
+        self.objects = {"documents/Governing Documents/Covenants.pdf": b"x" * 10, "documents/": b""}
 
     def put_object(self, Bucket, Key, Body, ContentType):
         self.objects[Key] = Body
 
+    def delete_object(self, Bucket, Key):
+        self.objects.pop(Key, None)
+
     def generate_presigned_url(self, op, Params, ExpiresIn):
+        self.last_params = Params
         return f"https://signed.example/{Params['Key']}?exp={ExpiresIn}"
 
     def list_objects_v2(self, Bucket, Prefix, **_):
-        return {"Contents": [{"Key": "documents/Governing Documents/Covenants.pdf", "Size": 10,
-                              "LastModified": datetime(2026, 1, 1, tzinfo=timezone.utc)},
-                             {"Key": "documents/", "Size": 0, "LastModified": datetime(2026, 1, 1, tzinfo=timezone.utc)}]}
+        return {"Contents": [{"Key": k, "Size": len(v), "LastModified": datetime(2026, 1, 1, tzinfo=timezone.utc)}
+                             for k, v in sorted(self.objects.items()) if k.startswith(Prefix)]}
 
 
 @pytest.fixture(autouse=True)
@@ -196,7 +199,7 @@ def test_documents_list_and_links():
     status, data, _ = call("POST", {"action": "documents"})
     assert status == 200 and data["documents"] == [
         {"key": "documents/Governing Documents/Covenants.pdf", "group": "Governing Documents", "name": "Covenants",
-         "size": 10, "modified": "2026-01-01T00:00:00+00:00"}]
+         "ext": "pdf", "size": 10, "modified": "2026-01-01T00:00:00+00:00", "removable": False}]
     ok = call("POST", {"action": "document_link", "key": "documents/Governing Documents/Covenants.pdf"})
     assert ok[0] == 200 and "exp=300" in ok[1]["url"]
     for key in ("../secret", "other/file.pdf", "documents/../x", None, "documents/"):
@@ -308,3 +311,167 @@ def test_members_have_a_role_and_each_office_has_one_holder(fakes):
     after = call("GET", path="/api/users")[1]["users"]
     assert next(u for u in after if u["email"] == "michael@example.com")["role"] == "HOA Member"
     assert {"Name": "profile", "Value": "HOA Member"} in fakes.cognito.users["michael@example.com"]["Attributes"]
+
+
+def _pdf64(extra=b""):
+    import base64
+    return base64.b64encode(b"%PDF-1.4 test" + extra).decode()
+
+
+def test_upload_new_and_existing_category_then_remove(fakes):
+    up = call("POST", {"action": "upload_document", "group": "governing documents", "title": "Rules.pdf", "data": _pdf64()})
+    assert up[0] == 200
+    # An existing category keeps its original spelling.
+    assert up[1]["document"]["key"] == "documents/Governing Documents/Rules.pdf"
+    new = call("POST", {"action": "upload_document", "group": "Insurance", "title": "Policy 2027", "data": _pdf64()})
+    assert new[0] == 200
+    docs = {d["key"]: d for d in new[1]["documents"]}
+    assert docs["documents/Insurance/Policy 2027.pdf"]["removable"] is True
+    assert docs["documents/Governing Documents/Covenants.pdf"]["removable"] is False
+    assert fakes.s3.objects["documents/Insurance/Policy 2027.pdf"].startswith(b"%PDF-")
+
+    gone = call("POST", {"action": "delete_document", "key": "documents/Insurance/Policy 2027.pdf"})
+    assert gone[0] == 200 and "documents/Insurance/Policy 2027.pdf" not in fakes.s3.objects
+    assert [d["key"] for d in gone[1]["documents"]] == [
+        "documents/Governing Documents/Covenants.pdf", "documents/Governing Documents/Rules.pdf"]
+
+
+def test_existing_documents_cannot_be_removed(fakes):
+    key = "documents/Governing Documents/Covenants.pdf"
+    assert call("POST", {"action": "delete_document", "key": key})[0] == 400
+    assert key in fakes.s3.objects
+    # Not even the signed minutes the app filed itself.
+    fakes.s3.objects["documents/Meeting Minutes/2026 Annual Meeting Minutes (signed).pdf"] = b"%PDF-"
+    assert call("POST", {"action": "delete_document", "key": "documents/Meeting Minutes/2026 Annual Meeting Minutes (signed).pdf"})[0] == 400
+    for bad in ("../x", None, "minutes/abc.pdf", "documents/"):
+        assert call("POST", {"action": "delete_document", "key": bad})[0] == 400
+
+
+def test_upload_rejects_bad_input(fakes):
+    import base64
+    base = {"action": "upload_document", "group": "Insurance", "title": "Policy"}
+    cases = [
+        {"data": base64.b64encode(b"not a pdf").decode()},
+        {"data": "!!!not base64"},
+        {"data": ""},
+        {"data": _pdf64(b"x" * 4_100_000)},
+        {"data": _pdf64(), "title": "../evil"},
+        {"data": _pdf64(), "title": "a/b"},
+        {"data": _pdf64(), "title": ""},
+        {"data": _pdf64(), "group": "x/y"},
+        {"data": _pdf64(), "group": ""},
+        # Cannot replace an existing document.
+        {"data": _pdf64(), "group": "governing documents", "title": "Covenants"},
+    ]
+    for case in cases:
+        assert call("POST", {**base, **case})[0] == 400, case
+    assert set(fakes.s3.objects) == {"documents/Governing Documents/Covenants.pdf", "documents/"}
+    assert fakes.table.rows == {}
+
+
+def test_template_save_rename_load_delete_and_default_is_protected(fakes):
+    status, data, _ = call("POST", {"action": "list_templates"})
+    assert status == 200 and data["templates"] == [] and data["default_template"]["name"] == "Default"
+    sections = [s for s in data["default_template"]["sections"] if s["id"] != "covenants"]
+    sections[3]["title"] = "Maintenance"
+    sections[3]["items"] = sections[3]["items"][:1]
+
+    saved = call("POST", {"action": "save_template", "name": "Short", "sections": sections})
+    assert saved[0] == 200
+    tid = saved[1]["saved"]["id"]
+    assert [t["name"] for t in saved[1]["templates"]] == ["Short"]
+
+    renamed = call("POST", {"action": "save_template", "id": tid, "name": "Shorter", "sections": sections})
+    assert [t["name"] for t in renamed[1]["templates"]] == ["Shorter"] and renamed[1]["saved"]["id"] == tid
+
+    # Names are unique (ignoring case) and "Default" is reserved; the built-in one cannot be overwritten.
+    assert call("POST", {"action": "save_template", "name": "shorter", "sections": sections})[0] == 400
+    assert call("POST", {"action": "save_template", "name": "default", "sections": sections})[0] == 400
+    assert call("POST", {"action": "save_template", "id": "default", "name": "X", "sections": sections})[0] == 400
+    assert call("POST", {"action": "save_template", "name": "Bad", "sections": []})[0] == 400
+    assert call("POST", {"action": "save_template", "id": "nope", "name": "X", "sections": sections})[0] == 400
+    assert call("POST", {"action": "delete_template", "id": "default"})[0] == 400
+
+    assert call("POST", {"action": "delete_template", "id": tid})[1]["templates"] == []
+
+
+def test_existing_meeting_keeps_its_layout_when_the_template_is_deleted(fakes):
+    _, listing, _ = call("POST", {"action": "list_templates"})
+    sections = listing["default_template"]["sections"][:3]
+    tid = call("POST", {"action": "save_template", "name": "Tiny", "sections": sections})[1]["saved"]["id"]
+    meeting = call("POST", {"action": "new_meeting"})[1]["meeting"]
+    meeting["template"] = {"id": tid, "name": "Tiny", "sections": sections}
+    saved = call("POST", {"action": "save_meeting", "meeting": meeting})[1]["meeting"]
+    call("POST", {"action": "delete_template", "id": tid})
+    again = call("POST", {"action": "get_meeting", "id": saved["id"]})[1]["meeting"]
+    assert [s["id"] for s in again["template"]["sections"]] == ["call_to_order", "roll_call", "assessments"]
+
+
+def test_stored_older_meeting_is_returned_in_the_current_shape(fakes):
+    import minutes as mn
+    m = {k: v for k, v in mn.clean_meeting(mn.default_form("2026-12-05"), None, "a@b.c", "2026-12-05", "2026-12-05T00:00:00Z").items()
+         if k not in ("template", "texts")}
+    m["landscaping_text"] = "Legacy landscaping."
+    handler._put_meeting(m)
+    got = call("POST", {"action": "get_meeting", "id": m["id"]})[1]["meeting"]
+    assert got["texts"]["landscaping"] == "Legacy landscaping." and got["template"]["name"] == "Default"
+
+
+def _zip(*names):
+    import io, zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for n in names:
+            z.writestr(n, "x")
+    return buf.getvalue()
+
+
+def _b64(data):
+    import base64
+    return base64.b64encode(data).decode()
+
+
+FILES = {
+    "docx": (_zip("[Content_Types].xml", "word/document.xml"), "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "attachment"),
+    "doc": (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"0" * 20, "application/msword", "attachment"),
+    "png": (b"\x89PNG\r\n\x1a\n" + b"0" * 20, "image/png", "inline"),
+    "jpg": (b"\xff\xd8\xff\xe0" + b"0" * 20, "image/jpeg", "inline"),
+    "gif": (b"GIF89a" + b"0" * 20, "image/gif", "inline"),
+    "webp": (b"RIFF\x00\x00\x00\x00WEBPVP8 ", "image/webp", "inline"),
+}
+
+
+@pytest.mark.parametrize("ext", sorted(FILES))
+def test_upload_word_and_image_files(fakes, ext):
+    data, content_type, disposition = FILES[ext]
+    # The title may end in any accepted extension; the type comes from the file itself.
+    up = call("POST", {"action": "upload_document", "group": "Photos", "title": "Gate", "data": _b64(data)})
+    assert up[0] == 200 and up[1]["document"]["key"] == f"documents/Photos/Gate.{ext}"
+    doc = next(d for d in up[1]["documents"] if d["key"].endswith(f"Gate.{ext}"))
+    assert doc["ext"] == ext and doc["removable"] is True
+    link = call("POST", {"action": "document_link", "key": doc["key"]})
+    assert link[0] == 200
+    assert fakes.s3.last_params["ResponseContentType"] == content_type
+    assert fakes.s3.last_params["ResponseContentDisposition"].startswith(disposition + ";")
+    assert call("POST", {"action": "delete_document", "key": doc["key"]})[0] == 200
+
+
+def test_file_type_comes_from_the_contents_not_the_name(fakes):
+    png = FILES["png"][0]
+    up = call("POST", {"action": "upload_document", "group": "Photos", "title": "scan.pdf", "data": _b64(png)})
+    assert up[1]["document"]["key"] == "documents/Photos/scan.png"
+    # Same title in the same category is a duplicate even with a different type.
+    again = call("POST", {"action": "upload_document", "group": "Photos", "title": "scan", "data": _b64(FILES["jpg"][0])})
+    assert again[0] == 400
+    # Other title: fine. A title with a dot that is not a file type keeps its dot.
+    ok = call("POST", {"action": "upload_document", "group": "Photos", "title": "Policy v1.2", "data": _b64(FILES["jpg"][0])})
+    assert ok[1]["document"]["key"] == "documents/Photos/Policy v1.2.jpg"
+
+
+@pytest.mark.parametrize("data", [
+    b"MZ\x90\x00 an executable", b"<svg onload=alert(1)></svg>", b"<html><script>x</script></html>",
+    _zip("a.txt"), _zip("[Content_Types].xml", "xl/workbook.xml"), b"PK\x03\x04 not really a zip", b"plain text",
+])
+def test_other_file_types_are_refused(fakes, data):
+    assert call("POST", {"action": "upload_document", "group": "X", "title": "T", "data": _b64(data)})[0] == 400
+    assert set(fakes.s3.objects) == {"documents/Governing Documents/Covenants.pdf", "documents/"}

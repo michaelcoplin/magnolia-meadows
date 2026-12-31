@@ -1,5 +1,5 @@
 import { getIdToken, signOut } from './lib/auth'
-import type { Meeting, MeetingSummary, Member } from './lib/minutes'
+import type { Layout, Meeting, MeetingSummary, Member, TemplateSection } from './lib/minutes'
 
 const base = ((import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '').replace(/\/$/, '')
 
@@ -28,7 +28,7 @@ async function call<T>(path: string, method: 'GET' | 'POST', body?: unknown): Pr
 }
 
 export type AppUser = { email: string; name: string; property: string; role: string; status: string; enabled: boolean; created: string }
-export type DocumentItem = { key: string; group: string; name: string; size: number; modified: string }
+export type DocumentItem = { key: string; group: string; name: string; size: number; modified: string; ext?: string; removable?: boolean }
 
 const hoa = <T>(body: Record<string, unknown>) => call<T>('/api/hoa', 'POST', body)
 
@@ -43,6 +43,14 @@ export const emailMinutes = (id: string, recipients: string[], note: string) =>
   hoa<{ sent_to: string[]; count: number; meeting: Meeting }>({ action: 'email_minutes', id, recipients, note })
 export const listDocuments = () => hoa<{ documents: DocumentItem[] }>({ action: 'documents' })
 export const documentLink = (key: string) => hoa<{ url: string }>({ action: 'document_link', key })
+export const uploadDocument = (group: string, title: string, data: string) =>
+  hoa<{ document: { key: string }; documents: DocumentItem[] }>({ action: 'upload_document', group, title, data })
+export type TemplatesReply = { templates: Layout[]; default_template: Layout; saved?: Layout }
+export const listTemplates = () => hoa<TemplatesReply>({ action: 'list_templates' })
+export const saveTemplate = (name: string, sections: TemplateSection[], id?: string) =>
+  hoa<TemplatesReply>({ action: 'save_template', id, name, sections })
+export const deleteTemplate = (id: string) => hoa<TemplatesReply>({ action: 'delete_template', id })
+export const deleteDocument = (key: string) => hoa<{ documents: DocumentItem[] }>({ action: 'delete_document', key })
 
 export type UserAction =
   | { action: 'create'; email: string; name: string; property: string; role: string }

@@ -16,6 +16,14 @@ export type Signature = {
 export type SignerKey = 'secretary' | 'president'
 export type EmailRecord = { at: string; by: string; to: string[] }
 
+// A section of the minutes. The built-in types are written automatically from the meeting data, so
+// only their title and place in the order can change; "text" sections hold sub sections with typed wording.
+export type SectionType = 'call_to_order' | 'roll_call' | 'assessments' | 'board' | 'adjournment' | 'text'
+export type TemplateItem = { id: string; heading: string; text: string }
+export type TemplateSection = { id: string; type: SectionType; title: string; items: TemplateItem[] }
+// The layout of a set of minutes. id is "default" for the built-in one, otherwise a saved template's id.
+export type Layout = { id: string; name: string; sections: TemplateSection[] }
+
 export type Meeting = {
   id?: string
   meeting_date: string
@@ -24,12 +32,11 @@ export type Meeting = {
   lots: Lot[]
   amount_current: string
   amount_next: string
-  landscaping_text: string
-  insurance_text: string
+  template: Layout
+  // Typed wording of the text sub sections, by sub section id.
+  texts: Record<string, string>
   board_unchanged: boolean
   board: BoardRow[]
-  covenants_text: string
-  other_business: string
   adjourn_time: string
   signatures: Record<SignerKey, Signature>
   emails?: EmailRecord[]

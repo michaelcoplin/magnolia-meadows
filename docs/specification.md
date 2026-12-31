@@ -40,6 +40,25 @@ If everyone is present the roll-call text says a quorum of 100%. If not, it says
 were represented and does **not** claim a quorum (the quorum rule is in the covenants and has
 not been encoded).
 
+## Sections and templates
+
+Every section of the minutes form starts collapsed and opens when its heading is clicked (Expand all /
+Collapse all at the top). The sections that are printed, their titles and their order come from a
+**template** (`backend/function/templates.py`, `minutes.default_template`).
+
+- A template is a name plus ordered sections. Built-in section types (call to order, roll call, assessments,
+  board, adjournment) are worded from the meeting data and can be renamed, moved, removed and added back,
+  once each. `text` sections hold sub sections (a title and typed wording) and can be added freely.
+- **Default** is built in (the wording the minutes always had), cannot be changed or deleted, and is the layout
+  of every meeting written before templates existed.
+- A meeting stores its own copy of the layout (`template`) and the wording (`texts`, by sub section id), so
+  editing or deleting a template never changes minutes already written. A new meeting starts from the latest
+  meeting's layout. Wording of sub sections that are removed is dropped when the meeting is saved.
+- Template panel (first section of the form): Edit layout, Save as new template (the typed wording becomes its
+  starting text), Update, Load, Rename, Delete, Revert to Default. Saved templates are `pk=TEMPLATE` rows; the
+  API actions are `list_templates`, `save_template {id?, name, sections}` and `delete_template {id}`.
+- A text sub section with no wording, or a section with nothing to print, is left out and the Roman numerals
+  close up.
 ## Signed copy in Documents
 
 When a save leaves both signatures in place, the server renders the PDF and files it at documents/Meeting Minutes/<year> Annual Meeting Minutes (signed).pdf, so it appears on the Documents page. Saving again while still signed replaces it (the bucket is versioned). The meeting records iled_key and iled_at. If filing fails the save still succeeds and the response has iling_failed: true. Clearing a signature or deleting the meeting does not remove the filed copy.
@@ -83,6 +102,13 @@ Both routes require a valid Cognito token. Actions go in the POST body.
 `delete_meeting {id}`, `preview_pdf {id}` (saves `minutes/<id>.pdf`, returns a signed link),
 `email_minutes {id, recipients, note}`, `documents`, `document_link {key}` (only keys under
 `documents/` or `minutes/`).
+`upload_document {group, title, data}` posts a PDF, Word (`.docx`, `.doc`) or image (`.png`, `.jpg`, `.gif`, `.webp`) file
+(base64, max 4 MB) as `documents/<group>/<title>.<ext>`; the type is read from the file signature, never the name
+(a `.docx` must be a zip with `word/` parts; SVG, HTML and anything else is refused). A title is unique in its category
+whatever the type. Links serve PDFs and images inline and Word files as a download, into an existing category (matched ignoring case) or a new one, and never
+replaces an existing document. Each upload is recorded as a `pk=UPLOADED_DOC, sk=<key>` row, and `documents`
+marks those with `removable: true`. `delete_document {key}` works only for recorded uploads; the original
+documents and the filed signed minutes cannot be removed (the bucket is versioned, so a removal is recoverable).
 
 `GET /api/users` returns `{users, me}`. `POST /api/users` actions: `create {email, name}`,
 `update {email, new_email, name}`, `delete {email}`, `reset_password {email}`.

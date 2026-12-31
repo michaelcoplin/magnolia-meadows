@@ -2,7 +2,8 @@
 
   GET  /api/hoa    meetings (summaries), the members, who I am
   POST /api/hoa    {"action": ...}  new_meeting, get_meeting, save_meeting, delete_meeting,
-                   preview_pdf, email_minutes, documents, document_link
+                   preview_pdf, email_minutes, documents, document_link,
+                   upload_document, delete_document, list_templates, save_template, delete_template
   GET  /api/users  members
   POST /api/users  {"action": create | update | delete | reset_password, ...}
 
@@ -16,6 +17,7 @@ import common
 import documents
 import mail
 import minutes
+import templates
 import users
 from common import ValidationError
 
@@ -61,7 +63,7 @@ def _all_meetings() -> list[dict]:
         if start:
             kwargs["ExclusiveStartKey"] = start
         page = t.query(**kwargs)
-        items.extend(json.loads(i["data"]) for i in page.get("Items", []))
+        items.extend(minutes.normalize(json.loads(i["data"])) for i in page.get("Items", []))
         start = page.get("LastEvaluatedKey")
         if not start:
             break
@@ -74,7 +76,7 @@ def _get_meeting(meeting_id) -> dict:
     item = common.table().get_item(Key={"pk": PK, "sk": PREFIX + meeting_id}).get("Item")
     if not item:
         raise ValidationError("Unknown meeting")
-    return json.loads(item["data"])
+    return minutes.normalize(json.loads(item["data"]))
 
 
 def _put_meeting(meeting: dict) -> None:
@@ -168,7 +170,33 @@ def _meetings_post(body: dict, caller: str) -> dict:
     if action == "document_link":
         return common.ok({"url": documents.link(body.get("key"))})
 
+    if action == "upload_document":
+        doc = documents.upload_document(body.get("group"), body.get("title"), body.get("data"), caller, _now())
+        return common.ok({"document": doc, "documents": documents.list_documents()})
+
+    if action == "delete_document":
+        documents.delete_document(body.get("key"))
+        return common.ok({"documents": documents.list_documents()})
+
+    if action == "list_templates":
+        return _templates_reply()
+
+    if action == "save_template":
+        record = templates.save_template(body.get("id"), body.get("name"), body.get("sections"), _now(), caller)
+        return _templates_reply(record)
+
+    if action == "delete_template":
+        templates.delete_template(body.get("id"))
+        return _templates_reply()
+
     raise ValidationError("Unknown action")
+
+
+def _templates_reply(saved: dict | None = None) -> dict:
+    reply = {"templates": templates.list_templates(), "default_template": minutes.default_template()}
+    if saved:
+        reply["saved"] = saved
+    return common.ok(reply)
 
 
 # --- members -----------------------------------------------------------------

@@ -5,11 +5,13 @@
 meeting into the exact text, tables and signature blocks that ``pdf.py`` draws. All of
 the wording lives here so the PDF code only does layout.
 """
+import copy
 import re
 import uuid
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
+import templates
 from common import ValidationError, clean_str
 
 ASSOCIATION = "Magnolia Meadows Home Owners Association, LLC"
@@ -49,7 +51,8 @@ LONG = 10000
 
 _WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
           "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty"]
-_ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"]
+_ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII", "XIII", "XIV", "XV", "XVI",
+          "XVII", "XVIII", "XIX", "XX"]
 
 
 def words(n: int) -> str:
@@ -88,9 +91,56 @@ def short_properties(addresses: list[str]) -> str:
     return join_list(shorts)
 
 
+# --- templates ---------------------------------------------------------------
+def default_template() -> dict:
+    """The built-in layout: what the minutes have always contained. Never stored, never editable."""
+    def text(sid, title, items):
+        return {"id": sid, "type": templates.TEXT, "title": title,
+                "items": [{"id": i, "heading": h, "text": body} for i, h, body in items]}
+
+    def built_in(sid, kind, title):
+        return {"id": sid, "type": kind, "title": title, "items": []}
+
+    return {"id": templates.DEFAULT_ID, "name": templates.DEFAULT_NAME, "sections": [
+        built_in("call_to_order", "call_to_order", "Call to order"),
+        built_in("roll_call", "roll_call", "Roll call & quorum"),
+        built_in("assessments", "assessments", "Financial report & annual assessments"),
+        text("maintenance", "Maintenance & insurance", [
+            ("landscaping", "Landscaping & Detention Pond", DEFAULT_LANDSCAPING),
+            ("insurance", "Liability Insurance", DEFAULT_INSURANCE)]),
+        built_in("board", "board", "Board of directors"),
+        text("covenants", "Covenants and restrictions", [("covenants", "", DEFAULT_COVENANTS)]),
+        text("other", "Other business", [("other_business", "", "")]),
+        built_in("adjournment", "adjournment", "Adjournment"),
+    ]}
+
+
+def starting_texts(template: dict) -> dict:
+    return {i["id"]: i["text"] for s in template["sections"] for i in s["items"]}
+
+
+# Fields the minutes used before templates existed; they moved into ``texts`` under these ids.
+_LEGACY_TEXTS = {"landscaping_text": "landscaping", "insurance_text": "insurance",
+                 "covenants_text": "covenants", "other_business": "other_business"}
+
+
+def normalize(m: dict) -> dict:
+    """A stored meeting in the current shape (a copy). Older meetings were written with the
+    built-in layout and fixed text fields; they get the Default template and the same wording."""
+    m = dict(m)
+    if "template" not in m:
+        m["template"] = default_template()
+        m["texts"] = {new: m.get(old, "") for old, new in _LEGACY_TEXTS.items()}
+    m.setdefault("texts", {})
+    for old in _LEGACY_TEXTS:
+        m.pop(old, None)
+    return m
+
+
 # --- defaults ----------------------------------------------------------------
 def default_form(today: str, basis: dict | None = None) -> dict:
     """A new, unsaved meeting. Starts from the latest meeting so each year only needs edits."""
+    template = default_template()
     form = {
         "meeting_date": today,
         "meeting_time": "14:00",
@@ -98,18 +148,19 @@ def default_form(today: str, basis: dict | None = None) -> dict:
         "lots": [dict(lot) for lot in DEFAULT_LOTS],
         "amount_current": "500.00",
         "amount_next": "500.00",
-        "landscaping_text": DEFAULT_LANDSCAPING,
-        "insurance_text": DEFAULT_INSURANCE,
+        "template": template,
+        "texts": starting_texts(template),
         "board_unchanged": True,
         "board": [dict(b) for b in DEFAULT_BOARD],
-        "covenants_text": DEFAULT_COVENANTS,
-        "other_business": "",
         "adjourn_time": "",
         "signatures": {k: empty_signature() for k, _, _ in SIGNERS},
     }
     if basis:
-        for key in ("meeting_time", "location", "landscaping_text", "insurance_text", "covenants_text"):
+        basis = normalize(basis)
+        for key in ("meeting_time", "location"):
             form[key] = basis.get(key, form[key])
+        form["template"] = copy.deepcopy(basis["template"])
+        form["texts"] = dict(basis["texts"])
         form["lots"] = [{**lot, "paid": True} for lot in basis.get("lots", form["lots"])]
         form["board"] = [dict(b) for b in basis.get("board", form["board"])]
         form["amount_current"] = basis.get("amount_next", form["amount_current"])
@@ -214,7 +265,7 @@ def clean_meeting(raw, existing: dict | None, caller_email: str, today: str, now
     """Validated meeting fields (a new dict). Server-owned fields come from ``existing``."""
     if not isinstance(raw, dict):
         raise ValidationError("Missing meeting details")
-    old = existing or {}
+    old = normalize(existing) if existing else {}
 
     lots_raw = raw.get("lots")
     if not isinstance(lots_raw, list) or not lots_raw:
@@ -256,6 +307,11 @@ def clean_meeting(raw, existing: dict | None, caller_email: str, today: str, now
     signatures = {k: _clean_signature(sigs_raw.get(k), old_sigs.get(k, {}), caller_email, today, now)
                   for k, _, _ in SIGNERS}
 
+    layout = templates.clean_ref(raw.get("template"))
+    texts_raw = raw.get("texts") if isinstance(raw.get("texts"), dict) else {}
+    texts = {i["id"]: _text(texts_raw.get(i["id"]), i["heading"] or s["title"], LONG)
+             for s in layout["sections"] for i in s["items"]}
+
     meeting = {
         "meeting_date": _date(raw.get("meeting_date"), "meeting date"),
         "meeting_time": _time(raw.get("meeting_time"), "meeting time"),
@@ -263,12 +319,10 @@ def clean_meeting(raw, existing: dict | None, caller_email: str, today: str, now
         "lots": lots,
         "amount_current": _amount(raw.get("amount_current"), "assessment"),
         "amount_next": _amount(raw.get("amount_next"), "next year's assessment"),
-        "landscaping_text": _text(raw.get("landscaping_text"), "landscaping", LONG),
-        "insurance_text": _text(raw.get("insurance_text"), "insurance", LONG),
+        "template": layout,
+        "texts": texts,
         "board_unchanged": _bool(raw.get("board_unchanged")),
         "board": board,
-        "covenants_text": _text(raw.get("covenants_text"), "covenants", LONG),
-        "other_business": _text(raw.get("other_business"), "other business", LONG),
         "adjourn_time": _time(raw.get("adjourn_time"), "adjournment time", required=False),
         "signatures": signatures,
     }
@@ -323,20 +377,16 @@ def file_name(m: dict) -> str:
 
 
 # --- the wording -------------------------------------------------------------
-def render_model(m: dict) -> dict:
-    year = year_of(m)
-    present, total, pct = attendance(m)
-    lots = m["lots"]
-    when = long_date(m["meeting_date"])
-    start = f"{clock(m['meeting_time'])} ({m['meeting_time']})"
+def _call_to_order(ctx):
+    m = ctx["m"]
+    return [("para", (
+        f"The {ctx['year']} Annual Meeting of the Magnolia Meadows Home Owners Association, Limited Liability Company, "
+        f"was called to order at {clock(m['meeting_time'])} on {ctx['when']}, at {m['location']}."))]
+
+
+def _roll_call(ctx):
+    lots, present, total, pct = ctx["m"]["lots"], ctx["present"], ctx["total"], ctx["pct"]
     declaration = "the Declaration of Protective Covenants and Restrictions"
-
-    sections = []
-
-    sections.append(("CALL TO ORDER", [("para", (
-        f"The {year} Annual Meeting of the Magnolia Meadows Home Owners Association, Limited Liability Company, "
-        f"was called to order at {clock(m['meeting_time'])} on {when}, at {m['location']}."))]))
-
     if present == total:
         intro = (f"Representatives from all {words(total)} member properties within the subdivision were present, "
                  f"constituting a quorum of 100% of the Association's voting lots (one vote per lot pursuant to "
@@ -347,9 +397,11 @@ def render_model(m: dict) -> dict:
                  f"pursuant to Article 5, Section 2.B of {declaration}):")
     rows = [[lot["address"], lot["members"].strip() or "Not represented",
              f"{lot['votes']} Vote" + ("" if lot["votes"] == 1 else "s")] for lot in lots]
-    sections.append(("ROLL CALL & QUORUM", [
-        ("para", intro), ("table", ["PROPERTY ADDRESS", "MEMBERS PRESENT", "VOTE"], rows, [0.40, 0.45, 0.15])]))
+    return [("para", intro), ("table", ["PROPERTY ADDRESS", "MEMBERS PRESENT", "VOTE"], rows, [0.40, 0.45, 0.15])]
 
+
+def _assessments(ctx):
+    m, year, lots = ctx["m"], ctx["year"], ctx["m"]["lots"]
     paid = [lot for lot in lots if lot["paid"]]
     unpaid = [lot for lot in lots if not lot["paid"]]
     amount = Decimal(m["amount_current"])
@@ -373,31 +425,58 @@ def render_model(m: dict) -> dict:
     else:
         decision = (f"Following review and discussion, the members agreed to set the annual assessment at "
                     f"{money(nxt)} per lot for the upcoming {year + 1} calendar year, changed from {money(amount)}.")
-    sections.append(("FINANCIAL REPORT & ANNUAL ASSESSMENTS", [
-        ("bullet", f"{year} Assessment Collection.", collected),
-        ("bullet", f"{year + 1} Annual Assessment.", decision)]))
+    return [("bullet", f"{year} Assessment Collection.", collected),
+            ("bullet", f"{year + 1} Annual Assessment.", decision)]
 
-    maint = []
-    if m["landscaping_text"].strip():
-        maint.append(("bullet", "Landscaping & Detention Pond.", m["landscaping_text"].strip()))
-    if m["insurance_text"].strip():
-        maint.append(("bullet", "Liability Insurance.", m["insurance_text"].strip()))
-    if maint:
-        sections.append(("MAINTENANCE & INSURANCE", maint))
 
+def _board(ctx):
+    m = ctx["m"]
     lead = ("The members agreed that the Board of Directors shall continue serving in their existing offices without change:"
             if m["board_unchanged"] else "The members elected the following Board of Directors:")
-    sections.append(("BOARD OF DIRECTORS", [
-        ("para", lead), ("table", ["OFFICE", "NAME"], [[b["office"], b["name"]] for b in m["board"]], [0.40, 0.60])]))
+    return [("para", lead), ("table", ["OFFICE", "NAME"], [[b["office"], b["name"]] for b in m["board"]], [0.40, 0.60])]
 
-    if m["covenants_text"].strip():
-        sections.append(("COVENANTS AND RESTRICTIONS", [("para", m["covenants_text"].strip())]))
 
-    if m["other_business"].strip():
-        sections.append(("OTHER BUSINESS", [("para", p.strip()) for p in re.split(r"\n\s*\n", m["other_business"].strip()) if p.strip()]))
+def _adjournment(ctx):
+    m = ctx["m"]
+    return [("adjourn", clock(m["adjourn_time"]) if m["adjourn_time"] else None)]
 
-    adjourn = clock(m["adjourn_time"]) if m["adjourn_time"] else None
-    sections.append(("ADJOURNMENT", [("adjourn", adjourn)]))
+
+def _text_blocks(section: dict, texts: dict) -> list:
+    """Each sub section with wording becomes a titled bullet (or plain paragraphs when it has no title).
+    A sub section with no wording is left out."""
+    blocks = []
+    for item in section["items"]:
+        body = (texts.get(item["id"]) or "").strip()
+        if not body:
+            continue
+        heading = item["heading"].strip()
+        if heading:
+            blocks.append(("bullet", heading if heading[-1] in ".:!?" else heading + ".", body))
+        else:
+            blocks.extend(("para", p.strip()) for p in re.split(r"\n\s*\n", body) if p.strip())
+    return blocks
+
+
+_BUILDERS = {"call_to_order": _call_to_order, "roll_call": _roll_call, "assessments": _assessments,
+             "board": _board, "adjournment": _adjournment}
+
+
+def render_model(m: dict) -> dict:
+    m = normalize(m)
+    year = year_of(m)
+    present, total, pct = attendance(m)
+    when = long_date(m["meeting_date"])
+    start = f"{clock(m['meeting_time'])} ({m['meeting_time']})"
+    ctx = {"m": m, "year": year, "present": present, "total": total, "pct": pct, "when": when}
+
+    sections = []
+    for sec in m["template"]["sections"]:
+        if sec["type"] == templates.TEXT:
+            blocks = _text_blocks(sec, m["texts"])
+        else:
+            blocks = _BUILDERS[sec["type"]](ctx)
+        if blocks:  # a section with nothing to say is left out, and the numbering closes up
+            sections.append((sec["title"].upper(), blocks))
 
     signers = []
     for key, role, fallback in SIGNERS:
@@ -411,7 +490,7 @@ def render_model(m: dict) -> dict:
         "control_line": CONTROL_LINE,
         "info": [("DATE:", when), ("TIME:", start), ("LOCATION:", m["location"]),
                  ("QUORUM:", f"{present} of {total} Lots Present ({pct}%)")],
-        "sections": [(_ROMAN[i], title, blocks) for i, (title, blocks) in enumerate(sections)],
+        "sections": [(_ROMAN[i] if i < len(_ROMAN) else str(i + 1), title, blocks) for i, (title, blocks) in enumerate(sections)],
         "certify": (f"The undersigned hereby certify that the foregoing minutes accurately reflect the proceedings "
                     f"and actions taken at the {year} Annual Meeting of the {ASSOCIATION}."),
         "signers": signers,

@@ -65,7 +65,7 @@ def test_partial_attendance_does_not_claim_a_quorum():
 def test_changed_assessment_and_other_business_add_sections():
     form = minutes.default_form("2027-12-04")
     form["amount_next"] = "550"
-    form["other_business"] = "First item.\n\nSecond item."
+    form["texts"]["other_business"] = "First item.\n\nSecond item."
     form["board_unchanged"] = False
     model = minutes.render_model(clean(form))
     body = text_of(model)
@@ -149,7 +149,7 @@ def test_pdf_is_a_valid_two_page_document_with_the_minutes_text():
 
 def test_pdf_with_signatures_and_hostile_text_still_renders():
     form = minutes.default_form("2026-12-05")
-    form["other_business"] = "**bold** __it__ --u-- ~~s~~ \u2603 emoji \U0001F600 and \u2019 quotes"
+    form["texts"]["other_business"] = "**bold** __it__ --u-- ~~s~~ \u2603 emoji \U0001F600 and \u2019 quotes"
     form["lots"][0]["members"] = "Zo\u00eb O'Neil"
     wave = [[i / 50, 0.5 + 0.4 * math.sin(i / 5)] for i in range(51)]
     form["signatures"]["secretary"] = {"kind": "typed", "typed": "Michael Coplin", "date": "2026-12-06"}
@@ -163,9 +163,96 @@ def test_pdf_with_signatures_and_hostile_text_still_renders():
 
 def test_long_content_flows_onto_more_pages_without_error():
     form = minutes.default_form("2026-12-05")
-    form["other_business"] = "\n\n".join(["A long paragraph of discussion. " * 30] * 8)
+    form["texts"]["other_business"] = "\n\n".join(["A long paragraph of discussion. " * 30] * 8)
     form["lots"] = [{"address": f"{800 + i} Austin Dr., Smyrna, GA 30082", "members": "A B, C D", "votes": 1, "paid": True}
                     for i in range(25)]
     fitz = pytest.importorskip("fitz")
     doc = fitz.open(stream=pdf.render_pdf(clean(form)), filetype="pdf")
     assert len(doc) >= 4
+
+
+# --- templates ---------------------------------------------------------------
+def _custom(form, edit):
+    layout = copy.deepcopy(form["template"])
+    edit(layout)
+    form = copy.deepcopy(form)
+    form["template"] = {**layout, "id": "t1", "name": "Short"}
+    return form
+
+
+def test_removing_a_subsection_and_renaming_a_section():
+    def edit(layout):
+        maint = next(s for s in layout["sections"] if s["id"] == "maintenance")
+        maint["title"] = "Maintenance"
+        maint["items"] = [i for i in maint["items"] if i["id"] != "insurance"]
+    m = clean(_custom(minutes.default_form("2027-12-04"), edit))
+    model = minutes.render_model(m)
+    titles = [s[1] for s in model["sections"]]
+    assert "MAINTENANCE" in titles and "MAINTENANCE & INSURANCE" not in titles
+    body = text_of(model)
+    assert "Atlanta Professional Landscaping" in body and "Liability Insurance" not in body
+    assert "existing liability insurance policy" not in body
+    assert m["template"]["name"] == "Short" and "insurance" not in m["texts"]
+
+
+def test_new_section_reordering_and_removing_a_section():
+    def edit(layout):
+        layout["sections"] = [s for s in layout["sections"] if s["id"] != "covenants"]
+        layout["sections"].insert(3, {"id": "safety", "type": "text", "title": "Safety",
+                                      "items": [{"id": "pool", "heading": "Pool fence", "text": ""}]})
+    form = _custom(minutes.default_form("2027-12-04"), edit)
+    form["texts"]["pool"] = "The fence was inspected."
+    model = minutes.render_model(clean(form))
+    titles = [s[1] for s in model["sections"]]
+    assert titles == ["CALL TO ORDER", "ROLL CALL & QUORUM", "FINANCIAL REPORT & ANNUAL ASSESSMENTS", "SAFETY",
+                      "MAINTENANCE & INSURANCE", "BOARD OF DIRECTORS", "ADJOURNMENT"]
+    assert ("bullet", "Pool fence.", "The fence was inspected.") in model["sections"][3][2]
+    assert [s[0] for s in model["sections"]][3] == "IV"
+    # Text of a sub section with no wording leaves the whole section out.
+    form["texts"]["pool"] = ""
+    assert "SAFETY" not in [s[1] for s in minutes.render_model(clean(form))["sections"]]
+
+
+def test_texts_for_removed_subsections_are_dropped_and_extras_ignored():
+    form = minutes.default_form("2027-12-04")
+    form["texts"]["not_in_template"] = "stray"
+    m = clean(form)
+    assert "not_in_template" not in m["texts"]
+
+
+def test_older_meetings_get_the_default_template_with_their_wording():
+    legacy = {k: v for k, v in sample().items() if k not in ("template", "texts")}
+    legacy.update({"landscaping_text": "Old landscaping.", "insurance_text": "Old insurance.",
+                   "covenants_text": "Old covenants.", "other_business": "Old other."})
+    norm = minutes.normalize(legacy)
+    assert norm["template"] == minutes.default_template() and "landscaping_text" not in norm
+    assert norm["texts"] == {"landscaping": "Old landscaping.", "insurance": "Old insurance.",
+                             "covenants": "Old covenants.", "other_business": "Old other."}
+    body = text_of(minutes.render_model(legacy))
+    assert "Old landscaping." in body and "Old other." in body
+    assert minutes.normalize(norm) == norm  # already current: unchanged
+
+
+def test_new_meeting_keeps_the_layout_of_the_latest_one():
+    last = _custom(minutes.default_form("2026-12-05"), lambda l: l["sections"].pop())
+    form = minutes.default_form("2027-12-04", clean(last))
+    assert form["template"]["name"] == "Short" and form["template"]["sections"][-1]["id"] == "other"
+
+
+@pytest.mark.parametrize("edit", [
+    lambda l: l.update(sections=[]),
+    lambda l: l["sections"][0].update(type="nonsense"),
+    lambda l: l["sections"][0].update(title=""),
+    lambda l: l["sections"][0].update(title="x" * 101),
+    lambda l: l["sections"].append(copy.deepcopy(l["sections"][1])),  # built-in used twice
+    lambda l: l["sections"].append({**copy.deepcopy(l["sections"][3]), "id": "dup"}),  # sub section ids repeat
+    lambda l: l["sections"][3]["items"][0].update(id="bad id!"),
+    lambda l: l["sections"][3]["items"].extend({"id": f"i{n}", "heading": "", "text": ""} for n in range(25)),
+    lambda l: l.update(sections=[{"id": f"s{n}", "type": "text", "title": "T", "items": []} for n in range(21)]),
+    lambda l: l.update(name=""),
+])
+def test_bad_templates_are_rejected(edit):
+    form = minutes.default_form("2026-12-05")
+    edit(form["template"])
+    with pytest.raises(ValidationError):
+        clean(form)
